@@ -246,8 +246,8 @@ class MetaSync
             'objective' => $r['objective'] ?? $r['optimization_goal'] ?? null,
             'daily_budget' => $this->money($r['daily_budget'] ?? null),
             'lifetime_budget' => $this->money($r['lifetime_budget'] ?? null),
-            'start_time' => $this->time($r['start_time'] ?? $r['created_time'] ?? null),
-            'end_time' => $this->time($r['end_time'] ?? $r['stop_time'] ?? null),
+            'start_time' => $this->time($r['start_time'] ?? null) ?? $this->time($r['created_time'] ?? null),
+            'end_time' => $this->time($r['end_time'] ?? null) ?? $this->time($r['stop_time'] ?? null),
             'targeting' => $json($r['targeting'] ?? null),
             'creative' => $json($r['creative'] ?? null),
             'preview_link' => $r['preview_shareable_link'] ?? null,
@@ -307,9 +307,15 @@ class MetaSync
         return (float) $minor / ($zero ? 1 : 100);
     }
 
+    /** Meta بترجّع 1969/1970 لما التاريخ مش متحدد، وMySQL TIMESTAMP مداه 1970-2038. */
     private function time(?string $v): ?string
     {
-        return $v ? CarbonImmutable::parse($v)->utc()->toDateTimeString() : null;
+        if (! $v) {
+            return null;
+        }
+        $t = CarbonImmutable::parse($v)->utc();
+
+        return $t->year >= 2000 && $t->year <= 2037 ? $t->toDateTimeString() : null;
     }
 
     private function chunk(iterable $rows, int $size): Generator

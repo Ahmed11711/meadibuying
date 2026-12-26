@@ -55,6 +55,23 @@ class MetaSyncTest extends TestCase
         $this->assertSame(1, DB::table('entity_snapshots')->where('date', '2026-12-20')->count());
     }
 
+    public function test_unset_or_out_of_range_dates_do_not_break_the_sync(): void
+    {
+        $row = fn ($id, $start, $stop) => ['id' => $id, 'name' => $id, 'effective_status' => 'ACTIVE', 'start_time' => $start, 'stop_time' => $stop, 'created_time' => '2026-12-01T10:00:00+0200'];
+        Http::fake(['*' => Http::response(['data' => [
+            $row('epoch', '1970-01-01T01:59:59+0200', '1970-01-01T02:00:00+0200'),
+            $row('far', '2026-12-05T10:00:00+0200', '2099-01-01T00:00:00+0200'),
+            // 00:30 يوم 24 أبريل 2026 مش موجودة بتوقيت القاهرة (بداية الصيفي)
+            $row('dst', '2026-04-24T00:30:00+0000', null),
+        ]])]);
+        (new MetaSync($this->s))->structure('campaign', false);
+
+        $this->assertSame('2026-12-01 08:00:00', MetaEntity::find('epoch')->start_time->toDateTimeString());
+        $this->assertNull(MetaEntity::find('epoch')->end_time);
+        $this->assertNull(MetaEntity::find('far')->end_time);
+        $this->assertSame('2026-04-24 00:30:00', MetaEntity::find('dst')->start_time->toDateTimeString());
+    }
+
     public function test_only_full_structure_sync_marks_missing_as_deleted(): void
     {
         MetaEntity::create(['id' => 'old', 'account_id' => 'act_1', 'level' => 'ad', 'name' => 'x', 'effective_status' => 'ACTIVE', 'synced_at' => now()->subDay()]);
