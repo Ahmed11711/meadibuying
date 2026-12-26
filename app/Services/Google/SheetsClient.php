@@ -80,6 +80,17 @@ class SheetsClient
         return array_values(array_unique(array_filter(array_map(fn ($v) => trim((string) $v), $r['values'][0] ?? []), fn ($v) => $v !== '')));
     }
 
+    /** كل صفوف التاب من صف العناوين لتحت. التواريخ serial والأرقام من غير تنسيق. */
+    public function rows(string $tab, int $fromRow): array
+    {
+        $range = "'".str_replace("'", "''", $tab)."'!A{$fromRow}:ZZ";
+
+        return $this->get('/values/'.rawurlencode($range), [
+            'valueRenderOption' => 'UNFORMATTED_VALUE',
+            'dateTimeRenderOption' => 'SERIAL_NUMBER',
+        ])['values'] ?? [];
+    }
+
     private function get(string $path, array $query = []): array
     {
         try {

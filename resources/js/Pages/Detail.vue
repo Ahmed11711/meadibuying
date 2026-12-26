@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
+import AdPreview from '../Components/AdPreview.vue';
 import DateRange from '../Components/DateRange.vue';
 import DayBars from '../Components/DayBars.vue';
 import Notice from '../Components/Notice.vue';
 import StatusBadge from '../Components/StatusBadge.vue';
-import Thumb from '../Components/Thumb.vue';
 import { DASH, LEVEL_ONE, STATUS, currency, date, day, dec, int, keyName, pct, secs, targetingText } from '../format';
 
 const props = defineProps({ filters: Object, account: Object, data: Object, formats: Array });
@@ -20,7 +20,7 @@ onMounted(() => (timer = setInterval(() => props.data.period.pending && !documen
 onBeforeUnmount(() => clearInterval(timer));
 
 const stats = computed(() => [
-    ['الصرف', dec(e.value.spend)], ['محادثات بدأت', int(e.value.conversations)], ['مشتريات Meta', int(e.value.purchases)], ['الظهور', int(e.value.impressions)],
+    ['الصرف', dec(e.value.spend)], ['محادثات بدأت', int(e.value.conversations)], ['مشتريات Meta', int(e.value.purchases)], ['أوردرات الشيت', int(e.value.orders)], ['الظهور', int(e.value.impressions)],
     ['الوصول', int(e.value.reach)], ['التكرار', dec(e.value.frequency)], ['CPM', dec(e.value.cpm)], ['CTR للرابط', pct(e.value.link_ctr)], ['نقرات الرابط', int(e.value.link_clicks)],
 ]);
 const video = computed(() => [
@@ -33,17 +33,6 @@ const kinds = { age_gender: ['العمر والنوع', 'العمر', 'النو�
 const parts = computed(() => props.data.breakdowns[kind.value] ?? []);
 const maxSpend = computed(() => Math.max(...parts.value.map((p) => p.spend), 0) || 1);
 
-const FORMAT = { MOBILE_FEED_STANDARD: 'فيد فيسبوك', FACEBOOK_REELS_MOBILE: 'ريلز فيسبوك', FACEBOOK_STORY_MOBILE: 'ستوري فيسبوك', INSTAGRAM_STANDARD: 'فيد إنستجرام', INSTAGRAM_STORY: 'ستوري إنستجرام', INSTAGRAM_REELS: 'ريلز إنستجرام' };
-const format = ref(props.formats[0]), preview = ref(null), loading = ref(false);
-const loadPreview = async () => {
-    loading.value = true; preview.value = null;
-    try {
-        const r = await fetch(`/items/${e.value.id}/preview?format=${format.value}`, { headers: { Accept: 'application/json' } });
-        const j = await r.json();
-        preview.value = r.ok ? j : { error: j.message || 'المعاينة محملتش.' };
-    } catch { preview.value = { error: 'المعاينة محملتش. راجع الاتصال وجرب تاني.' }; }
-    loading.value = false;
-};
 const state = (s) => [STATUS[s.status]?.[0] ?? s.status ?? DASH, s.budget ? `ميزانية ${dec(+s.budget)}` : null].filter(Boolean).join('، ');
 </script>
 
@@ -66,7 +55,7 @@ const state = (s) => [STATUS[s.status]?.[0] ?? s.status ?? DASH, s.budget ? `م�
 
         <Notice v-for="i in e.issues" :key="i" kind="bad">{{ i }}</Notice>
 
-        <dl class="card grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-px bg-line overflow-hidden">
+        <dl class="card grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-line overflow-hidden">
             <div v-for="[l, v] in stats" :key="l" class="bg-card px-4 py-3"><dt class="text-soft">{{ l }}</dt><dd class="text-lg font-bold num text-end">{{ v }}</dd></div>
         </dl>
 
@@ -118,15 +107,8 @@ const state = (s) => [STATUS[s.status]?.[0] ?? s.status ?? DASH, s.budget ? `م�
 
             <aside class="space-y-4">
                 <section v-if="e.level === 'ad'" class="card p-4 space-y-3">
-                    <h2 class="font-bold text-base">الكريتيف</h2>
-                    <iframe v-if="preview?.src" :src="preview.src" title="معاينة الإعلان" class="w-full h-[560px] border border-line rounded" sandbox="allow-scripts allow-same-origin allow-popups" referrerpolicy="no-referrer"></iframe>
-                    <Thumb v-else :src="e.thumb" :video="e.is_video" class="w-full aspect-square" />
-                    <Notice v-if="preview?.error" kind="bad">{{ preview.error }}</Notice>
-                    <div class="flex gap-2">
-                        <select v-model="format" class="field !h-9" aria-label="شكل المعاينة"><option v-for="f in formats" :key="f" :value="f">{{ FORMAT[f] }}</option></select>
-                        <button class="btn" :disabled="loading" @click="loadPreview">{{ loading ? 'بتحمّل…' : 'اعرض المعاينة' }}</button>
-                    </div>
-                    <a v-if="e.preview_link" :href="e.preview_link" target="_blank" rel="noopener noreferrer" class="text-brand font-semibold hover:underline">افتح المعاينة على فيسبوك</a>
+                    <h2 class="font-bold text-base">الإعلان زي ما المستخدم بيشوفه</h2>
+                    <AdPreview :ad="e" :formats="formats" />
                 </section>
 
                 <section class="card p-4 space-y-2">

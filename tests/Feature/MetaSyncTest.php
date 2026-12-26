@@ -195,9 +195,11 @@ class MetaSyncTest extends TestCase
         foreach (['campaign', 'adset', 'ad'] as $level) {
             $this->actingAs($user)->get("/?level=$level")->assertOk();
         }
+        $this->get('/sales')->assertOk();
         $ad = MetaEntity::where('level', 'ad')->first();
         $this->get("/items/{$ad->id}")->assertOk();
         $this->artisan('demo:seed --clear')->assertSuccessful();
+        $this->assertSame(0, DB::table('sales')->count());
         $this->assertSame(0, MetaEntity::count() + DB::table('insights_daily')->count() + DB::table('entity_snapshots')->count());
     }
 }

@@ -7,6 +7,7 @@ use App\Models\InsightPeriod;
 use App\Models\IntegrationSetting;
 use App\Models\MetaEntity;
 use App\Services\Meta\MetaSync;
+use App\Services\Sales\CodeMatcher;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -34,10 +35,12 @@ class AdsReport
         $parents = $level === 'campaign' ? collect() : MetaEntity::where('account_id', $this->account)
             ->whereIn('level', ['campaign', 'adset'])->get(['id', 'name', 'daily_budget', 'lifetime_budget', 'start_time', 'targeting'])->keyBy('id');
 
+        $sales = (new CodeMatcher($this->account))->totals($level, $since, $until);
+
         $rows = $entities
             // المؤرشف والمحذوف يظهروا بس لو صرفوا في الفترة.
-            ->filter(fn ($e) => isset($metrics[$e->id]) || ! in_array($e->effective_status, ['ARCHIVED', 'DELETED', null], true))
-            ->map(fn (MetaEntity $e) => $this->present($e, $parents) + $this->metrics($metrics[$e->id] ?? null, $period['rows'][$e->id] ?? null, $period['daily']))
+            ->filter(fn ($e) => isset($metrics[$e->id]) || isset($sales[$e->id]) || ! in_array($e->effective_status, ['ARCHIVED', 'DELETED', null], true))
+            ->map(fn (MetaEntity $e) => $this->present($e, $parents) + $this->metrics($metrics[$e->id] ?? null, $period['rows'][$e->id] ?? null, $period['daily']) + ($sales[$e->id] ?? ['orders' => 0, 'installments' => 0, 'collected' => 0.0]))
             ->values()->all();
 
         // إجمالي الوصول رقم مستقل من Meta، مش مجموع الصفوف، لأن نفس الشخص بيشوف أكتر من إعلان.
@@ -65,7 +68,7 @@ class AdsReport
             ->map(fn ($d) => ['date' => substr($d->date, 0, 10), 'spend' => (float) $d->spend, 'conversations' => (int) $d->conversations, 'impressions' => (int) $d->impressions])->all();
 
         return [
-            'entity' => $this->present($e, $parents) + $this->metrics($row, $period['rows'][$e->id] ?? null, $period['daily']) + ['level' => $e->level, 'end' => $e->end_time?->toIso8601String()],
+            'entity' => $this->present($e, $parents) + $this->metrics($row, $period['rows'][$e->id] ?? null, $period['daily']) + ((new CodeMatcher($this->account))->totals($e->level, $since, $until)[$e->id] ?? ['orders' => 0, 'installments' => 0, 'collected' => 0.0]) + ['level' => $e->level, 'end' => $e->end_time?->toIso8601String()],
             'daily' => $daily,
             'breakdowns' => $this->breakdowns($e, $since, $until),
             'changes' => $this->changes($e),
@@ -174,10 +177,22 @@ class AdsReport
             'start' => ($e->level === 'ad' && $adset?->start_time?->gt($e->start_time ?? 0) ? $adset->start_time : $e->start_time)?->toIso8601String(),
             'thumb' => $e->creative['thumbnail_url'] ?? $e->creative['image_url'] ?? null,
             'is_video' => isset($e->creative['video_id']),
+            'copy' => $e->level === 'ad' ? [
+                'title' => $e->creative['title'] ?? null,
+                'body' => $e->creative['body'] ?? null,
+                'post' => self::postUrl($e->creative['effective_object_story_id'] ?? null),
+                'instagram' => str_starts_with($e->creative['instagram_permalink_url'] ?? '', 'https://') ? $e->creative['instagram_permalink_url'] : null,
+            ] : null,
             'preview_link' => $e->preview_link,
             'issues' => $e->issues ?? [],
             'targeting' => ($t = $e->level === 'adset' ? $e->targeting : ($e->level === 'ad' ? $adset?->targeting : null)) ? Targeting::summary($t) : null,
         ];
+    }
+
+    /** effective_object_story_id شكله pageid_postid. */
+    private static function postUrl(?string $id): ?string
+    {
+        return $id && preg_match('/^\d+_\d+$/', $id) ? "https://www.facebook.com/$id" : null;
     }
 
     private function breakdowns(MetaEntity $e, string $since, string $until): array

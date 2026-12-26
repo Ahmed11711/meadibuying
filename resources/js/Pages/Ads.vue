@@ -1,13 +1,15 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
+import AdDialog from '../Components/AdDialog.vue';
 import DateRange from '../Components/DateRange.vue';
 import Notice from '../Components/Notice.vue';
 import StatusBadge from '../Components/StatusBadge.vue';
 import Thumb from '../Components/Thumb.vue';
 import { DASH, LEVELS, STATUS, currency, date, dec, int, pct, secs, targetingText, time } from '../format';
 
-const props = defineProps({ filters: Object, crumbs: Object, configured: Boolean, account: Object, report: Object, sync: Object });
+const props = defineProps({ filters: Object, crumbs: Object, configured: Boolean, account: Object, report: Object, sync: Object, formats: Array, hasSales: Boolean });
+const viewing = ref(null), gallery = ref(false);
 const page = usePage();
 const tz = page.props.timezone;
 const cur = computed(() => currency(props.account?.currency));
@@ -25,6 +27,7 @@ const columns = computed(() => [
     { key: 'link_clicks', label: 'نقرات الرابط', fmt: int, sum: true },
     { key: 'conversations', label: 'محادثات بدأت', fmt: int, sum: true },
     { key: 'purchases', label: 'مشتريات Meta', fmt: int, sum: true },
+    ...(props.hasSales ? [{ key: 'orders', label: 'أوردرات الشيت', fmt: int, sum: true, hint: 'بيع كامل أو تقسيط جديد، من غير تكملة الأقساط' }, { key: 'collected', label: 'المحصل من الشيت', fmt: dec, sum: true }] : []),
     { key: 'video_3s', label: 'مشاهدات 3 ث', fmt: int, sum: true },
     { key: 'thruplays', label: 'ThruPlay', fmt: int, sum: true },
     { key: 'video_p25', label: '25%', fmt: int, sum: true },
@@ -139,6 +142,9 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                     <option value="">كل الحالات</option>
                     <option v-for="s in statuses" :key="s" :value="s">{{ STATUS[s]?.[0] ?? s }}</option>
                 </select>
+                <div v-if="filters.level === 'ad'" class="flex rounded-md border border-line overflow-hidden" role="group" aria-label="طريقة العرض">
+                    <button v-for="[g, l] in [[false, 'جدول'], [true, 'كريتيفات']]" :key="l" class="px-3 h-9 font-semibold" :aria-pressed="gallery === g" :class="gallery === g ? 'bg-tint text-brand-deep' : 'hover:bg-tint'" @click="gallery = g">{{ l }}</button>
+                </div>
                 <span class="text-soft">{{ rows.length }} نتيجة</span>
                 <span v-if="report.period.pending" class="text-soft ms-auto">بنجيب الوصول والتكرار للفترة دي…</span>
                 <span v-else-if="report.period.error" class="text-bad ms-auto">الوصول مش متاح: {{ report.period.error }}</span>
@@ -150,7 +156,16 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                 <template v-if="filters.adset"><span class="text-soft">/</span><span class="font-semibold">{{ crumbs[filters.adset] ?? filters.adset }}</span></template>
             </nav>
 
-            <div class="overflow-auto max-h-[72vh]">
+            <ul v-if="gallery && filters.level === 'ad'" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 p-4">
+                <li v-for="r in rows" :key="r.id" class="min-w-0">
+                    <button class="block w-full" :aria-label="`شوف الإعلان ${r.name}`" @click="viewing = r"><Thumb :src="r.thumb" :video="r.is_video" class="w-full aspect-square hover:opacity-85" /></button>
+                    <Link :href="detail(r)" class="mt-2 font-semibold text-brand hover:underline line-clamp-2">{{ r.name || r.id }}</Link>
+                    <StatusBadge :status="r.status" />
+                    <p class="text-soft">صرف <b class="num text-ink">{{ dec(r.spend) }}</b>، <b class="num text-ink">{{ int(r.conversations) }}</b> محادثة<template v-if="hasSales">، <b class="num text-ink">{{ int(r.orders) }}</b> أوردر</template></p>
+                </li>
+                <li v-if="!rows.length" class="col-span-full text-soft py-4">{{ filtered ? 'مفيش نتايج بالفلتر ده.' : 'مفيش بيانات في الفترة دي.' }}</li>
+            </ul>
+            <div v-else class="overflow-auto max-h-[72vh]">
                 <table class="w-full border-separate border-spacing-0">
                     <thead>
                         <tr class="text-start">
@@ -167,7 +182,7 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                         <tr v-for="r in rows" :key="r.id" class="group">
                             <td class="td sticky start-0 bg-card group-hover:bg-tint z-10">
                                 <div class="flex items-center gap-3">
-                                    <Link v-if="filters.level === 'ad'" :href="detail(r)" tabindex="-1" aria-hidden="true"><Thumb :src="r.thumb" :video="r.is_video" class="size-11" /></Link>
+                                    <button v-if="filters.level === 'ad'" class="shrink-0 flex" :aria-label="`شوف الإعلان ${r.name}`" title="شوف الإعلان" @click="viewing = r"><Thumb :src="r.thumb" :video="r.is_video" class="size-14 hover:opacity-85" /></button>
                                     <div class="min-w-0">
                                         <Link v-if="filters.level === 'ad'" :href="detail(r)" class="font-semibold text-brand hover:underline line-clamp-2">{{ r.name || r.id }}</Link>
                                         <template v-else>
@@ -200,6 +215,7 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
             </div>
         </section>
         <p class="text-soft">كل المبالغ بـ {{ cur }}. "{{ DASH }}" معناها إن الرقم مش متاح أو الإعلان مفيهوش فيديو.</p>
+        <AdDialog v-if="viewing" :ad="viewing" :formats="formats" @close="viewing = null" />
     </div>
 </template>
 

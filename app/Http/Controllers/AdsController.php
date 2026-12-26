@@ -10,9 +10,9 @@ use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaClient;
 use App\Services\Meta\MetaSync;
 use App\Services\Meta\SyncPlanner;
-use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
@@ -39,6 +39,8 @@ class AdsController extends Controller
             'crumbs' => MetaEntity::whereIn('id', array_filter([$campaign, $adset]))->pluck('name', 'id'),
             'configured' => $s->metaReady() || MetaEntity::exists(),
             'account' => $s->meta_account,
+            'formats' => self::PREVIEW_FORMATS,
+            'hasSales' => DB::table('sales')->exists(),
             'report' => fn () => (new AdsReport($s))->rows($level, $since, $until, $campaign, $adset),
             'sync' => fn () => $this->syncState($s),
         ]);
@@ -65,19 +67,24 @@ class AdsController extends Controller
         abort_unless($entity->level === 'ad' && $entity->account_id === $s->meta_account_id, 404);
         try {
             // المعاينة صالحة 24 ساعة عند Meta.
-            $src = Cache::remember("preview:{$entity->id}:$format", now()->addHours(12), function () use ($s, $entity, $format) {
+            $preview = Cache::remember("preview2:{$entity->id}:$format", now()->addHours(12), function () use ($s, $entity, $format) {
                 $body = MetaClient::fromSettings($s)->get("{$entity->id}/previews", ['ad_format' => $format])['data'][0]['body'] ?? '';
                 $src = preg_match('/<iframe[^>]+src="([^"]+)"/i', $body, $m) ? html_entity_decode($m[1]) : null;
                 $url = $src ? parse_url($src) : [];
 
                 // مش بنعرض HTML جاي من برة، بس رابط فيسبوك نفسه.
-                return ($url['scheme'] ?? '') === 'https' && preg_match('/(^|\.)facebook\.com$/', $url['host'] ?? '') ? $src : null;
+                if (($url['scheme'] ?? '') !== 'https' || ! preg_match('/(^|\.)facebook\.com$/', $url['host'] ?? '')) {
+                    return null;
+                }
+                $size = fn ($k, $default) => preg_match('/<iframe[^>]+\b'.$k.'="(\d{2,4})"/i', $body, $m) ? (int) $m[1] : $default;
+
+                return ['src' => $src, 'width' => $size('width', 340), 'height' => $size('height', 650)];
             });
         } catch (MetaApiException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
-        return $src ? response()->json(['src' => $src]) : response()->json(['message' => 'مفيش معاينة للإعلان ده بالشكل ده.'], 422);
+        return $preview ? response()->json($preview) : response()->json(['message' => 'مفيش معاينة للإعلان ده بالشكل ده.'], 422);
     }
 
     public function sync(SyncPlanner $planner)
@@ -104,15 +111,5 @@ class AdsController extends Controller
             'error' => $last?->status === 'failed' ? $last->error : null,
             'warnings' => $last?->warnings ?? [],
         ];
-    }
-
-    private function range(Request $request, IntegrationSetting $s): array
-    {
-        $data = $request->validate(['since' => 'nullable|date_format:Y-m-d', 'until' => 'nullable|date_format:Y-m-d|after_or_equal:since']);
-        $today = MetaSync::today($s);
-        $until = $data['until'] ?? $today->toDateString();
-        $since = $data['since'] ?? CarbonImmutable::parse($until)->subDays(6)->toDateString();
-
-        return [min($since, $until), $until];
     }
 }

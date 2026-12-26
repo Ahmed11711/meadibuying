@@ -31,7 +31,7 @@ class MetaSync
     private const ENTITY_FIELDS = [
         'campaign' => 'id,name,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time,created_time,issues_info',
         'adset' => 'id,name,effective_status,campaign_id,optimization_goal,daily_budget,lifetime_budget,start_time,end_time,created_time,targeting,issues_info',
-        'ad' => 'id,name,effective_status,campaign_id,adset_id,created_time,preview_shareable_link,ad_review_feedback,issues_info,creative.thumbnail_width(480).thumbnail_height(480){id,thumbnail_url,image_url,video_id,object_type}',
+        'ad' => 'id,name,effective_status,campaign_id,adset_id,created_time,preview_shareable_link,ad_review_feedback,issues_info,creative.thumbnail_width(480).thumbnail_height(480){id,thumbnail_url,image_url,video_id,object_type,title,body,call_to_action_type,effective_object_story_id,instagram_permalink_url}',
     ];
 
     private MetaClient $client;

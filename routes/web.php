@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AdsController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\SalesController;
 use App\Http\Controllers\SettingsController;
 use Illuminate\Support\Facades\Route;
 
@@ -14,6 +15,9 @@ Route::middleware(['auth', 'auth.session'])->group(function () {
     Route::get('/', [AdsController::class, 'index']);
     Route::get('/items/{entity}', [AdsController::class, 'show']);
     Route::get('/items/{entity}/preview', [AdsController::class, 'preview'])->middleware('throttle:30,1');
+    Route::get('/sales', [SalesController::class, 'index']);
+    Route::post('/sales/refresh', [SalesController::class, 'refresh'])->middleware('throttle:10,1');
+    Route::post('/sales/link', [SalesController::class, 'link']);
     Route::post('/sync', [AdsController::class, 'sync'])->middleware('throttle:10,1');
 
     Route::controller(SettingsController::class)->prefix('settings')->group(function () {

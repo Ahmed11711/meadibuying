@@ -5,8 +5,11 @@ namespace App\Console\Commands;
 use App\Models\IntegrationSetting;
 use App\Models\MetaEntity;
 use App\Models\SyncRun;
+use App\Services\Sales\Normalizer;
+use App\Services\Sales\SheetSync;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 
 /** بيانات وهمية لتجربة الواجهة قبل ربط الحساب. */
@@ -105,6 +108,7 @@ class SeedDemo extends Command
             DB::table('insight_breakdowns')->insert($c);
         }
         $this->periods($today);
+        $this->sales($today);
         SyncRun::create(['account_id' => self::ACCOUNT, 'kind' => 'backfill', 'status' => 'done', 'steps' => [], 'finished_at' => now()]);
         $this->info('تم. الأرقام دي وهمية. للمسح: php artisan demo:seed --clear');
 
@@ -128,6 +132,27 @@ class SeedDemo extends Command
                 ])->all());
             }
         }
+    }
+
+    private function sales(CarbonImmutable $today): void
+    {
+        $sources = ['15M', 'M15', '1ST', 'ST1', '03TA', 'M16', 'ST2', 'A01', 'A1', '', 'صفحة', 'Z99'];
+        $rows = [];
+        for ($i = 0; $i < 70; $i++) {
+            $payment = ['كامل', 'كامل', 'كامل', 'تقسيط', 'طيسقت', 'تكملة قسط'][mt_rand(0, 5)];
+            $source = $sources[mt_rand(0, count($sources) - 1)];
+            $phone = '2010000000'.str_pad((string) ($i % 64), 2, '0', STR_PAD_LEFT);
+            $missing = $i % 23 === 5;
+            $rows[] = [
+                'tab' => 'demo', 'row_number' => $i + 2, 'date' => $today->subDays(mt_rand(0, 25))->toDateString(),
+                'name' => Crypt::encryptString("عميل تجريبي $i"), 'phone' => Crypt::encryptString($phone), 'phone_key' => hash('sha256', $phone),
+                'course' => 'كورس تجريبي', 'price' => $missing ? null : [900, 1200, 500][mt_rand(0, 2)], 'payment' => $payment, 'payment_type' => Normalizer::payment($payment),
+                'source' => $source ?: null, 'code_key' => Normalizer::sourceKey($source), 'moderator' => ['منى', 'سارة'][mt_rand(0, 1)],
+                'issues' => $missing ? json_encode(['السعر ناقص'], JSON_UNESCAPED_UNICODE) : null, 'duplicate_of' => null,
+            ];
+        }
+        DB::table('sales')->insert(SheetSync::markDuplicates($rows));
+        DB::table('sheet_syncs')->insert(['ok' => true, 'rows' => count($rows), 'finished_at' => now()]);
     }
 
     private function split(array &$out, string $ad, string $date, array $row): void
@@ -156,6 +181,7 @@ class SeedDemo extends Command
 
     private function clear(): void
     {
+        DB::table('sales')->where('tab', 'demo')->delete();
         DB::table('entity_snapshots')->where('entity_id', 'like', 'demo%')->delete();
         foreach (['meta_entities', 'insights_daily', 'insight_breakdowns', 'insight_periods', 'sync_runs'] as $t) {
             DB::table($t)->where('account_id', self::ACCOUNT)->delete();
