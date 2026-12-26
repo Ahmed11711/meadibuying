@@ -1,0 +1,186 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Jobs\RunSyncStep;
+use App\Models\InsightPeriod;
+use App\Models\IntegrationSetting;
+use App\Models\MetaEntity;
+use App\Models\SyncRun;
+use App\Models\User;
+use App\Services\Dashboard\AdsReport;
+use App\Services\Meta\MetaSync;
+use App\Services\Meta\SyncPlanner;
+use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Tests\TestCase;
+
+class MetaSyncTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private IntegrationSetting $s;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Cache::flush();
+        Http::preventStrayRequests();
+        $this->travelTo('2026-12-20 12:00:00');
+        $this->s = IntegrationSetting::create(['meta_token' => 'EAA'.str_repeat('k', 40), 'meta_account_id' => 'act_1', 'meta_account' => ['currency' => 'EGP', 'timezone_name' => 'Africa/Cairo']]);
+    }
+
+    private function insight(string $id, string $date, array $extra = []): array
+    {
+        return ['campaign_id' => 'c1', 'adset_id' => 's1', 'ad_id' => $id, 'ad_name' => "ad $id", 'date_start' => $date, 'date_stop' => $date, 'spend' => '10.50', 'impressions' => '100', 'reach' => '80', 'inline_link_clicks' => '5'] + $extra;
+    }
+
+    public function test_structure_stores_budget_in_pounds_and_daily_snapshot(): void
+    {
+        Http::fake(['*/act_1/adsets*' => Http::response(['data' => [[
+            'id' => 's1', 'name' => 'Set', 'campaign_id' => 'c1', 'effective_status' => 'ACTIVE', 'daily_budget' => '15000', 'lifetime_budget' => '0',
+            'start_time' => '2026-12-01T10:00:00+0200', 'targeting' => ['age_min' => 20],
+        ]]])]);
+        (new MetaSync($this->s))->structure('adset', false);
+        (new MetaSync($this->s))->structure('adset', false);
+
+        $e = MetaEntity::sole();
+        $this->assertSame([150.0, null, 20], [$e->daily_budget, $e->lifetime_budget, $e->targeting['age_min']]);
+        $this->assertSame('2026-12-01 08:00:00', $e->start_time->toDateTimeString());
+        $this->assertSame(1, DB::table('entity_snapshots')->where('date', '2026-12-20')->count());
+    }
+
+    public function test_only_full_structure_sync_marks_missing_as_deleted(): void
+    {
+        MetaEntity::create(['id' => 'old', 'account_id' => 'act_1', 'level' => 'ad', 'name' => 'x', 'effective_status' => 'ACTIVE', 'synced_at' => now()->subDay()]);
+        Http::fake(['*' => Http::response(['data' => []])]);
+        (new MetaSync($this->s))->structure('ad', false);
+        $this->assertSame('ACTIVE', MetaEntity::find('old')->effective_status);
+        (new MetaSync($this->s))->structure('ad', true);
+        $this->assertSame('DELETED', MetaEntity::find('old')->effective_status);
+    }
+
+    public function test_insights_are_idempotent_and_include_deleted_ads(): void
+    {
+        Http::fake(['*/insights*' => Http::response(['data' => [$this->insight('a1', '2026-12-19'), $this->insight('a1', '2026-12-20')]])]);
+        $sync = new MetaSync($this->s);
+        $sync->insights('ad', '2026-12-19', '2026-12-20');
+        $sync->insights('ad', '2026-12-19', '2026-12-20');
+
+        $this->assertSame(2, DB::table('insights_daily')->count());
+        $this->assertEquals(21.0, DB::table('insights_daily')->sum('spend'));
+        $this->assertSame('ad a1', MetaEntity::find('a1')->name);
+        Http::assertSent(fn ($r) => str_contains($r['filtering'], 'DELETED') && json_decode($r['time_range'], true) === ['since' => '2026-12-19', 'until' => '2026-12-20'] && (int) $r['time_increment'] === 1);
+    }
+
+    public function test_too_much_data_splits_the_date_range(): void
+    {
+        Http::fake(function ($r) {
+            $t = json_decode($r['time_range'], true);
+
+            return $t['since'] !== $t['until']
+                ? Http::response(['error' => ['code' => 100, 'error_subcode' => 1487534, 'message' => 'x']], 400)
+                : Http::response(['data' => [$this->insight('a1', $t['since'])]]);
+        });
+        (new MetaSync($this->s))->insights('ad', '2026-12-18', '2026-12-20');
+        $this->assertSame(['2026-12-18', '2026-12-19', '2026-12-20'], DB::table('insights_daily')->orderBy('date')->pluck('date')->map(fn ($d) => substr($d, 0, 10))->all());
+    }
+
+    public function test_plan_covers_every_day_once(): void
+    {
+        $steps = app(SyncPlanner::class)->steps('nightly', CarbonImmutable::parse('2026-12-20'));
+        $days = [];
+        foreach ($steps as $s) {
+            if ($s[0] === 'insights' && $s[1] === 'ad') {
+                for ($d = CarbonImmutable::parse($s[2]); $d->lte($s[3]); $d = $d->addDay()) {
+                    $days[] = $d->toDateString();
+                }
+            }
+        }
+        $this->assertCount(28, $days);
+        $this->assertCount(28, array_unique($days));
+        $this->assertSame(['2026-11-23', '2026-12-20'], [min($days), max($days)]);
+    }
+
+    public function test_second_click_reuses_the_running_sync(): void
+    {
+        Queue::fake();
+        $a = app(SyncPlanner::class)->start('manual');
+        $b = app(SyncPlanner::class)->start('hourly');
+        $this->assertSame($a->id, $b->id);
+        $this->assertSame('backfill', $a->kind); // أول مزامنة بتجيب التاريخ
+        Queue::assertPushed(RunSyncStep::class, 1);
+    }
+
+    public function test_rate_limit_waits_and_resumes_from_the_same_step(): void
+    {
+        Queue::fake();
+        $run = SyncRun::create(['account_id' => 'act_1', 'kind' => 'hourly', 'steps' => [['account'], ['structure', 'ad', false]], 'cursor' => 1]);
+        Http::fake(['*' => Http::sequence()->push(['error' => ['code' => 17, 'message' => 'x']], 400)->push(['data' => []])]);
+        (new RunSyncStep($run->id, 1))->handle();
+        $run->refresh();
+        $this->assertSame(['waiting', 1, 1], [$run->status, $run->cursor, $run->attempts]);
+        Queue::assertPushed(RunSyncStep::class, fn ($j) => $j->step === 1 && $j->delay === 300);
+
+        $this->travel(6)->minutes();
+        (new RunSyncStep($run->id, 1))->handle();
+        $this->assertSame('done', $run->refresh()->status);
+    }
+
+    public function test_breakdown_error_is_a_warning_but_bad_token_stops(): void
+    {
+        $steps = [['breakdown', 'region', '2026-12-20', '2026-12-20'], ['account']];
+        $run = SyncRun::create(['account_id' => 'act_1', 'kind' => 'hourly', 'steps' => $steps]);
+        Http::fake(['*/insights*' => Http::response(['error' => ['code' => 100, 'message' => 'bad']], 400), '*' => Http::response(['name' => 'A', 'currency' => 'EGP', 'timezone_name' => 'Africa/Cairo'])]);
+        RunSyncStep::dispatchSync($run->id, 0);
+        $this->assertSame('partial', $run->refresh()->status);
+
+        $run = SyncRun::create(['account_id' => 'act_1', 'kind' => 'hourly', 'steps' => [['structure', 'ad', false], ['account']]]);
+        Http::swap(new Factory);
+        Http::fake(['*' => Http::response(['error' => ['code' => 190, 'message' => 'expired']], 400)]);
+        RunSyncStep::dispatchSync($run->id, 0);
+        $this->assertSame(['failed', 0], [$run->refresh()->status, $run->cursor]);
+    }
+
+    public function test_report_sums_days_but_takes_reach_from_the_period(): void
+    {
+        Queue::fake();
+        foreach (['c1' => 'campaign', 's1' => 'adset', 'a1' => 'ad'] as $id => $level) {
+            MetaEntity::create(['id' => $id, 'account_id' => 'act_1', 'level' => $level, 'name' => $id, 'effective_status' => 'ACTIVE', 'daily_budget' => $level === 'campaign' ? 500 : null] + ($level === 'ad' ? ['campaign_id' => 'c1', 'adset_id' => 's1'] : ($level === 'adset' ? ['campaign_id' => 'c1'] : [])));
+        }
+        foreach (['2026-12-19' => 400, '2026-12-20' => null] as $date => $v3) {
+            DB::table('insights_daily')->insert(['account_id' => 'act_1', 'level' => 'ad', 'entity_id' => 'a1', 'date' => $date, 'spend' => 50, 'impressions' => 1000, 'link_clicks' => 20, 'reach' => 700, 'video_3s' => $v3]);
+        }
+        $report = new AdsReport($this->s);
+        $row = $report->rows('ad', '2026-12-19', '2026-12-20')['rows'][0];
+        $this->assertSame([100.0, 2000, null, 50.0, 2.0, 400], [$row['spend'], $row['impressions'], $row['reach'], $row['cpm'], $row['link_ctr'], $row['video_3s']]);
+        $this->assertSame(['amount' => 500.0, 'type' => 'daily', 'from' => 'campaign'], $row['budget']);
+
+        Http::fake(['*' => Http::response(['data' => [['ad_id' => 'a1', 'reach' => '900', 'frequency' => '2.22']]])]);
+        (new MetaSync($this->s))->period(InsightPeriod::where('level', 'ad')->sole());
+        $row = $report->rows('ad', '2026-12-19', '2026-12-20')['rows'][0];
+        $this->assertSame([900, 2.22], [$row['reach'], $row['frequency']]);
+
+        $one = $report->rows('ad', '2026-12-19', '2026-12-19')['rows'][0];
+        $this->assertSame(700, $one['reach']); // يوم واحد: رقم اليوم نفسه
+    }
+
+    public function test_pages_render_with_demo_data(): void
+    {
+        IntegrationSetting::query()->delete();
+        $this->artisan('demo:seed')->assertSuccessful();
+        $user = User::factory()->create();
+        foreach (['campaign', 'adset', 'ad'] as $level) {
+            $this->actingAs($user)->get("/?level=$level")->assertOk();
+        }
+        $ad = MetaEntity::where('level', 'ad')->first();
+        $this->get("/items/{$ad->id}")->assertOk();
+        $this->artisan('demo:seed --clear')->assertSuccessful();
+        $this->assertSame(0, MetaEntity::count() + DB::table('insights_daily')->count() + DB::table('entity_snapshots')->count());
+    }
+}

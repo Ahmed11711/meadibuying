@@ -1,0 +1,164 @@
+<?php
+
+namespace App\Console\Commands;
+
+use App\Models\IntegrationSetting;
+use App\Models\MetaEntity;
+use App\Models\SyncRun;
+use Carbon\CarbonImmutable;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+
+/** بيانات وهمية لتجربة الواجهة قبل ربط الحساب. */
+class SeedDemo extends Command
+{
+    public const ACCOUNT = 'act_000000';
+
+    protected $signature = 'demo:seed {--clear : امسح البيانات التجريبية}';
+
+    protected $description = 'ملء الداشبورد ببيانات تجريبية وهمية';
+
+    public function handle(): int
+    {
+        $s = IntegrationSetting::current();
+        if ($s->meta_token || ($s->meta_account_id && $s->meta_account_id !== self::ACCOUNT)) {
+            $this->clear();
+            $this->error('فيه حساب حقيقي مربوط، فمش هضيف بيانات وهمية. (أي بيانات تجريبية قديمة اتمسحت)');
+
+            return self::FAILURE;
+        }
+        $this->clear();
+        if ($this->option('clear')) {
+            $s->fill(['meta_account_id' => null, 'meta_account' => null])->save();
+            $this->info('البيانات التجريبية اتمسحت.');
+
+            return self::SUCCESS;
+        }
+
+        mt_srand(7);
+        $s->fill(['meta_account_id' => self::ACCOUNT, 'meta_account' => ['name' => 'حساب تجريبي (بيانات وهمية)', 'currency' => 'EGP', 'timezone_name' => 'Africa/Cairo', 'status' => 1]])->save();
+        $today = CarbonImmutable::now('Africa/Cairo')->startOfDay();
+
+        $plan = [
+            ['كورس الإنجليزي - رسايل واتساب', 'ACTIVE', 600, [
+                ['نساء 22-40 القاهرة', 'ACTIVE', ['genders' => [2], 'age_min' => 22, 'age_max' => 40, 'geo_locations' => ['regions' => [['key' => '1', 'name' => 'القاهرة'], ['key' => '2', 'name' => 'الجيزة']]]], ['M15', 'ST1', 'TA03']],
+                ['مفتوح مصر', 'ACTIVE', ['age_min' => 18, 'age_max' => 65, 'geo_locations' => ['countries' => ['EG']], 'targeting_automation' => ['advantage_audience' => 1]], ['M16', 'ST2']],
+            ]],
+            ['كورس المحاسبة - ديسمبر', 'ACTIVE', null, [
+                ['خريجين تجارة', 'ACTIVE', ['age_min' => 21, 'age_max' => 35, 'geo_locations' => ['cities' => [['key' => '3', 'name' => 'المنصورة', 'radius' => 25, 'distance_unit' => 'kilometer']]]], ['A01', 'A02 صورة']],
+            ]],
+            ['كورس الجرافيك - قديمة', 'PAUSED', 250, [
+                ['شباب 18-30', 'CAMPAIGN_PAUSED', ['genders' => [1], 'age_min' => 18, 'age_max' => 30, 'geo_locations' => ['countries' => ['EG']]], ['G07']],
+            ]],
+        ];
+
+        $id = 9000;
+        $daily = $breakdowns = [];
+        foreach ($plan as [$cName, $cStatus, $cBudget, $sets]) {
+            $cid = 'demo'.$id++;
+            $this->entity($cid, 'campaign', $cName, $cStatus, $today->subDays(40), ['daily_budget' => $cBudget, 'objective' => 'OUTCOME_ENGAGEMENT']);
+            foreach ($sets as [$sName, $sStatus, $targeting, $ads]) {
+                $sid = 'demo'.$id++;
+                $this->entity($sid, 'adset', $sName, $sStatus, $today->subDays(38), ['campaign_id' => $cid, 'daily_budget' => $cBudget ? null : 180, 'targeting' => $targeting]);
+                foreach ($ads as $i => $aName) {
+                    $aid = 'demo'.$id++;
+                    $video = ! str_contains($aName, 'صورة');
+                    $status = $aName === 'TA03' ? 'DISAPPROVED' : ($sStatus === 'ACTIVE' ? 'ACTIVE' : $sStatus);
+                    $this->entity($aid, 'ad', $aName, $status, $today->subDays(30 - $i * 6), [
+                        'campaign_id' => $cid, 'adset_id' => $sid,
+                        'creative' => ['id' => "c$aid"] + ($video ? ['video_id' => "v$aid"] : []),
+                        'issues' => $status === 'DISAPPROVED' ? ['سبب الرفض من Meta بيظهر هنا'] : [],
+                    ]);
+                    $q = mt_rand(60, 140) / 100;
+                    for ($d = 29 - $i * 6; $d >= 0; $d--) {
+                        if (($cStatus === 'PAUSED' && $d < 9) || ($status === 'DISAPPROVED' && $d < 4)) {
+                            continue;
+                        }
+                        $date = $today->subDays($d)->toDateString();
+                        $spend = round(mt_rand(70, 190) * ($d === 0 ? .4 : 1), 2);
+                        $imp = (int) ($spend / mt_rand(38, 62) * 1000);
+                        $clicks = (int) ($imp * mt_rand(8, 24) / 1000 * $q);
+                        $conv = (int) ($clicks * mt_rand(18, 42) / 100);
+                        $v3 = $video ? (int) ($imp * mt_rand(20, 38) / 100 * $q) : null;
+                        $tp = $video ? (int) ($v3 * mt_rand(18, 34) / 100) : null;
+                        $row = [
+                            'spend' => $spend, 'impressions' => $imp, 'link_clicks' => $clicks, 'conversations' => $conv,
+                            'purchases' => mt_rand(0, 5) === 0 ? 1 : 0, 'video_3s' => $v3, 'thruplays' => $tp,
+                        ];
+                        foreach ([[$cid, 'campaign'], [$sid, 'adset'], [$aid, 'ad']] as [$eid, $level]) {
+                            $key = "$eid|$date";
+                            $daily[$key] ??= ['account_id' => self::ACCOUNT, 'level' => $level, 'entity_id' => $eid, 'date' => $date, 'avg_watch' => $video ? mt_rand(30, 80) / 10 : null];
+                            $extra = ['reach' => (int) ($imp / 1.18)] + ($video ? ['video_p25' => (int) ($v3 * .62), 'video_p50' => (int) ($v3 * .38), 'video_p75' => (int) ($v3 * .24), 'video_p100' => (int) ($v3 * .15)] : ['video_p25' => null, 'video_p50' => null, 'video_p75' => null, 'video_p100' => null]);
+                            foreach ($row + $extra as $k => $v) {
+                                $daily[$key][$k] = $v === null ? ($daily[$key][$k] ?? null) : ($daily[$key][$k] ?? 0) + $v;
+                            }
+                        }
+                        $this->split($breakdowns, $aid, $date, $row);
+                    }
+                }
+            }
+        }
+        foreach (array_chunk(array_values($daily), 200) as $c) {
+            DB::table('insights_daily')->insert($c);
+        }
+        foreach (array_chunk($breakdowns, 300) as $c) {
+            DB::table('insight_breakdowns')->insert($c);
+        }
+        $this->periods($today);
+        SyncRun::create(['account_id' => self::ACCOUNT, 'kind' => 'backfill', 'status' => 'done', 'steps' => [], 'finished_at' => now()]);
+        $this->info('تم. الأرقام دي وهمية. للمسح: php artisan demo:seed --clear');
+
+        return self::SUCCESS;
+    }
+
+    /** وصول تقريبي لفترتي 7 و30 يوم، بدل اللي Meta بترجعه في الحقيقي. */
+    private function periods(CarbonImmutable $today): void
+    {
+        foreach ([6, 29] as $back) {
+            $since = $today->subDays($back)->toDateString();
+            foreach (['account', 'campaign', 'adset', 'ad'] as $level) {
+                $id = DB::table('insight_periods')->insertGetId(['account_id' => self::ACCOUNT, 'level' => $level, 'since' => $since, 'until' => $today->toDateString(), 'status' => 'ready', 'fetched_at' => now()]);
+                $sums = DB::table('insights_daily')->where('account_id', self::ACCOUNT)->where('level', $level === 'account' ? 'campaign' : $level)->where('date', '>=', $since)
+                    ->groupBy('entity_id')->selectRaw('entity_id, SUM(impressions) as i, AVG(avg_watch) as w')->get();
+                if ($level === 'account') {
+                    $sums = collect([(object) ['entity_id' => self::ACCOUNT, 'i' => $sums->sum('i'), 'w' => null]]);
+                }
+                DB::table('insight_period_rows')->insert($sums->map(fn ($r) => [
+                    'insight_period_id' => $id, 'entity_id' => $r->entity_id, 'reach' => (int) ($r->i / 1.7), 'frequency' => 1.7, 'avg_watch' => $r->w,
+                ])->all());
+            }
+        }
+    }
+
+    private function split(array &$out, string $ad, string $date, array $row): void
+    {
+        $kinds = [
+            'age_gender' => [['18-24', 'female', .16], ['25-34', 'female', .3], ['35-44', 'female', .14], ['18-24', 'male', .12], ['25-34', 'male', .2], ['35-44', 'male', .08]],
+            'placement' => [['facebook', 'feed', .38], ['instagram', 'instagram_stories', .22], ['instagram', 'instagram_reels', .24], ['facebook', 'facebook_reels', .16]],
+            'region' => [['Cairo Governorate', '', .44], ['Giza Governorate', '', .26], ['Alexandria Governorate', '', .18], ['Dakahlia Governorate', '', .12]],
+        ];
+        foreach ($kinds as $kind => $parts) {
+            foreach ($parts as [$k1, $k2, $share]) {
+                $out[] = ['account_id' => self::ACCOUNT, 'ad_id' => $ad, 'date' => $date, 'kind' => $kind, 'key1' => $k1, 'key2' => $k2]
+                    + array_map(fn ($v) => $v === null ? null : round($v * $share, is_float($v) ? 2 : 0), $row);
+            }
+        }
+    }
+
+    private function entity(string $id, string $level, string $name, string $status, CarbonImmutable $start, array $extra): void
+    {
+        MetaEntity::create(['id' => $id, 'account_id' => self::ACCOUNT, 'level' => $level, 'name' => $name, 'effective_status' => $status, 'start_time' => $start->utc(), 'synced_at' => now()] + $extra);
+        $budget = $extra['daily_budget'] ?? null;
+        foreach ([10 => $budget ? $budget * .8 : null, 3 => $budget, 0 => $budget] as $ago => $b) {
+            DB::table('entity_snapshots')->insert(['entity_id' => $id, 'date' => CarbonImmutable::now('Africa/Cairo')->subDays($ago)->toDateString(), 'effective_status' => $status, 'daily_budget' => $b]);
+        }
+    }
+
+    private function clear(): void
+    {
+        DB::table('entity_snapshots')->where('entity_id', 'like', 'demo%')->delete();
+        foreach (['meta_entities', 'insights_daily', 'insight_breakdowns', 'insight_periods', 'sync_runs'] as $t) {
+            DB::table($t)->where('account_id', self::ACCOUNT)->delete();
+        }
+    }
+}

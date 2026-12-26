@@ -1,0 +1,39 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/cairo';
+@source '../views';
+@source '../js';
+
+@theme {
+    --font-sans: 'Cairo Variable', system-ui, sans-serif;
+    --color-page: #f4f6f4;
+    --color-card: #ffffff;
+    --color-ink: #17211d;
+    --color-soft: #5a6862;
+    --color-line: #dde3df;
+    --color-brand: #0b6b58;
+    --color-brand-deep: #084f41;
+    --color-tint: #e6f1ed;
+    --color-good: #14713d;
+    --color-warn: #8a5300;
+    --color-warn-tint: #fdf1dc;
+    --color-bad: #b3261e;
+    --color-bad-tint: #fcebe9;
+}
+
+@layer base {
+    body { @apply bg-page text-ink font-sans text-sm antialiased; }
+    button, [type='button'], select, summary { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+}
+
+@layer components {
+    .card { @apply bg-card border border-line rounded-lg; }
+    .btn { @apply inline-flex items-center justify-center gap-2 rounded-md border border-line bg-card px-3 h-9 font-semibold whitespace-nowrap hover:border-soft; }
+    .btn-main { @apply bg-brand border-brand text-white hover:bg-brand-deep hover:border-brand-deep; }
+    .field { @apply w-full rounded-md border border-line bg-card px-3 h-10; }
+    .label { @apply block font-semibold mb-1; }
+    .hint { @apply text-soft text-xs mt-1; }
+    .num { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
