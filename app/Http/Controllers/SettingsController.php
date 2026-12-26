@@ -8,6 +8,7 @@ use App\Services\Google\SheetsClient;
 use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaClient;
 use App\Services\Meta\MetaSync;
+use App\Support\Prefs;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -26,7 +27,7 @@ class SettingsController extends Controller
 
     public function show()
     {
-        return Inertia::render('Settings', ['settings' => IntegrationSetting::current()->forBrowser()]);
+        return Inertia::render('Settings', ['settings' => IntegrationSetting::current()->forBrowser(), 'rules' => Prefs::rules()]);
     }
 
     public function saveMeta(Request $request)

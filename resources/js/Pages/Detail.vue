@@ -3,12 +3,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import AdPreview from '../Components/AdPreview.vue';
 import DateRange from '../Components/DateRange.vue';
+import Decision from '../Components/Decision.vue';
 import DayBars from '../Components/DayBars.vue';
+import Explain from '../Components/Explain.vue';
+import Funnel from '../Components/Funnel.vue';
+import Notes from '../Components/Notes.vue';
 import Notice from '../Components/Notice.vue';
 import StatusBadge from '../Components/StatusBadge.vue';
+import TagEditor from '../Components/TagEditor.vue';
 import { DASH, LEVEL_ONE, STATUS, currency, date, day, dec, int, keyName, pct, secs, targetingText } from '../format';
 
-const props = defineProps({ filters: Object, account: Object, data: Object, formats: Array });
+const props = defineProps({ filters: Object, account: Object, data: Object, formats: Array, tagOptions: Object });
 const tz = usePage().props.timezone;
 const e = computed(() => props.data.entity);
 const cur = computed(() => currency(props.account?.currency));
@@ -19,10 +24,15 @@ let timer;
 onMounted(() => (timer = setInterval(() => props.data.period.pending && !document.hidden && router.reload({ only: ['data'] }), 5000)));
 onBeforeUnmount(() => clearInterval(timer));
 
-const stats = computed(() => [
-    ['الصرف', dec(e.value.spend)], ['محادثات بدأت', int(e.value.conversations)], ['مشتريات Meta', int(e.value.purchases)], ['أوردرات الشيت', int(e.value.orders)], ['الظهور', int(e.value.impressions)],
-    ['الوصول', int(e.value.reach)], ['التكرار', dec(e.value.frequency)], ['CPM', dec(e.value.cpm)], ['CTR للرابط', pct(e.value.link_ctr)], ['نقرات الرابط', int(e.value.link_clicks)],
-]);
+const stats = computed(() => {
+    const v = e.value;
+    return [
+        ['الصرف', dec(v.spend)], ['محادثات بدأت', int(v.conversations)], ['تكلفة المحادثة', dec(v.cost_per_conversation)], ['أوردرات الشيت', int(v.orders)], ['تكلفة البيع', dec(v.cost_per_order)],
+        ['الإيراد', dec(v.collected)], ['ROAS', dec(v.roas)], ['نسبة الإغلاق', pct(v.close_rate)], ['كلمونا ولم يشتروا (تقريبي)', int(v.not_bought)], ['مشتريات Meta', `${int(v.purchases)}${v.orders_diff ? ` (${v.orders_diff > 0 ? '+' : ''}${v.orders_diff})` : ''}`],
+        ['المحادثات ÷ الظهور', pct(v.conv_rate_impressions)], ['المحادثات ÷ النقرات', pct(v.conv_rate_clicks)], ['الظهور', int(v.impressions)], ['الوصول', int(v.reach)], ['التكرار', dec(v.frequency)],
+        ['CPM', dec(v.cpm)], ['CTR للرابط', pct(v.link_ctr)], ['نقرات الرابط', int(v.link_clicks)], ['Hook rate', pct(v.hook_rate)], ['Hold rate', pct(v.hold_rate)],
+    ];
+});
 const video = computed(() => [
     ['3 ثواني', int(e.value.video_3s)], ['25%', int(e.value.video_p25)], ['50%', int(e.value.video_p50)], ['75%', int(e.value.video_p75)], ['100%', int(e.value.video_p100)],
     ['ThruPlay', int(e.value.thruplays)], ['متوسط المشاهدة', secs(e.value.avg_watch)],
@@ -55,6 +65,8 @@ const state = (s) => [STATUS[s.status]?.[0] ?? s.status ?? DASH, s.budget ? `م�
 
         <Notice v-for="i in e.issues" :key="i" kind="bad">{{ i }}</Notice>
 
+        <div v-if="e.decision" class="card p-4"><Decision :decision="e.decision" full /></div>
+
         <dl class="card grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-line overflow-hidden">
             <div v-for="[l, v] in stats" :key="l" class="bg-card px-4 py-3"><dt class="text-soft">{{ l }}</dt><dd class="text-lg font-bold num text-end">{{ v }}</dd></div>
         </dl>
@@ -73,6 +85,8 @@ const state = (s) => [STATUS[s.status]?.[0] ?? s.status ?? DASH, s.budget ? `م�
                             <tbody><tr v-for="d in data.daily" :key="d.date"><td class="c">{{ day(d.date) }}</td><td class="c"><span class="num">{{ dec(d.spend) }}</span></td><td class="c"><span class="num">{{ int(d.conversations) }}</span></td><td class="c"><span class="num">{{ int(d.impressions) }}</span></td></tr></tbody></table>
                     </details>
                 </section>
+
+                <Funnel :funnel="data.funnel" class="card p-4" />
 
                 <section class="card p-4">
                     <h2 class="font-bold text-base mb-3">الفيديو</h2>
@@ -109,7 +123,12 @@ const state = (s) => [STATUS[s.status]?.[0] ?? s.status ?? DASH, s.budget ? `م�
                 <section v-if="e.level === 'ad'" class="card p-4 space-y-3">
                     <h2 class="font-bold text-base">الإعلان زي ما المستخدم بيشوفه</h2>
                     <AdPreview :ad="e" :formats="formats" />
+                    <Explain :ad-id="e.id" :since="filters.since" :until="filters.until" />
                 </section>
+
+                <section v-if="e.level === 'ad'" class="card p-4"><h2 class="font-bold text-base mb-2">Tags</h2><TagEditor :ad-id="e.id" :tags="data.tags" :options="tagOptions" /></section>
+
+                <Notes :entity-id="e.id" :notes="data.notes" :today="filters.today" class="card p-4" />
 
                 <section class="card p-4 space-y-2">
                     <h2 class="font-bold text-base">الميزانية والاستهداف</h2>

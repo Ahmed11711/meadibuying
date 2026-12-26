@@ -2,7 +2,7 @@
 
 namespace Tests\Unit;
 
-use App\Services\Dashboard\AdsReport;
+use App\Services\Dashboard\Metrics;
 use App\Services\Dashboard\Targeting;
 use App\Services\Google\SheetsClient;
 use App\Services\Meta\InsightsParser;
@@ -59,9 +59,9 @@ class InsightsParserTest extends TestCase
 
     public function test_division_by_zero_is_null(): void
     {
-        $this->assertNull(AdsReport::div(5, 0));
-        $this->assertNull(AdsReport::div(null, 5));
-        $this->assertSame(2.5, AdsReport::div(5, 2));
+        $this->assertNull(Metrics::div(5, 0));
+        $this->assertNull(Metrics::div(null, 5));
+        $this->assertSame(2.5, Metrics::div(5, 2));
     }
 
     public function test_targeting_summary(): void

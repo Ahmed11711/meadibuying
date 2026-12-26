@@ -1,7 +1,8 @@
 <script setup>
 import { onMounted, ref } from 'vue';
 import AdPreview from './AdPreview.vue';
-defineProps({ ad: Object, formats: Array });
+import Explain from './Explain.vue';
+defineProps({ ad: Object, formats: Array, since: String, until: String, against: Array });
 const emit = defineEmits(['close']);
 const dialog = ref(null);
 onMounted(() => dialog.value.showModal());
@@ -13,5 +14,6 @@ onMounted(() => dialog.value.showModal());
             <button class="btn !h-8" @click="dialog.close()">اقفل</button>
         </div>
         <AdPreview :ad="ad" :formats="formats" />
+        <Explain :ad-id="ad.id" :since="since" :until="until" :against="against" class="mt-3" />
     </dialog>
 </template>

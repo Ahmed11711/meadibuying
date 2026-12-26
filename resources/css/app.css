@@ -37,3 +37,11 @@
     .num { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+@media print {
+    @page { size: A4 landscape; margin: 10mm; }
+    * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    body { background: #fff; }
+    tr, dl { break-inside: avoid; }
+    h2 { break-after: avoid; }
+    tfoot { display: table-row-group; } /* الإجمالي مرة واحدة في الآخر */
+}

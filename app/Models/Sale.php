@@ -7,8 +7,6 @@ use Illuminate\Database\Eloquent\Model;
 
 class Sale extends Model
 {
-    public const NEW_SALES = ['full', 'installment'];
-
     public $timestamps = false;
 
     protected $guarded = [];

@@ -10,6 +10,9 @@ use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaClient;
 use App\Services\Meta\MetaSync;
 use App\Services\Meta\SyncPlanner;
+use App\Services\Sales\CodeMatcher;
+use App\Services\Sales\SalesReport;
+use App\Support\Prefs;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -29,19 +32,25 @@ class AdsController extends Controller
             'level' => ['nullable', Rule::in(['campaign', 'adset', 'ad'])],
             'campaign' => 'nullable|string|max:32',
             'adset' => 'nullable|string|max:32',
+            'course' => 'nullable|string|max:200',
         ]);
+        $course = $data['course'] ?? null;
         $level = $data['level'] ?? 'campaign';
         $adset = $level === 'ad' ? ($data['adset'] ?? null) : null;
         $campaign = $level === 'campaign' ? null : ($data['campaign'] ?? null);
 
         return Inertia::render('Ads', [
-            'filters' => compact('level', 'campaign', 'adset', 'since', 'until') + ['today' => MetaSync::today($s)->toDateString()],
+            'filters' => compact('level', 'campaign', 'adset', 'since', 'until', 'course') + ['today' => MetaSync::today($s)->toDateString()],
             'crumbs' => MetaEntity::whereIn('id', array_filter([$campaign, $adset]))->pluck('name', 'id'),
             'configured' => $s->metaReady() || MetaEntity::exists(),
             'account' => $s->meta_account,
             'formats' => self::PREVIEW_FORMATS,
             'hasSales' => DB::table('sales')->exists(),
-            'report' => fn () => (new AdsReport($s))->rows($level, $since, $until, $campaign, $adset),
+            'report' => fn () => (new AdsReport($s))->rows($level, $since, $until, $campaign, $adset, $course),
+            'courses' => fn () => collect(SalesReport::courses())->map(fn ($names) => $names[0]),
+            'views' => fn () => DB::table('saved_views')->where('user_id', $request->user()->id)->orderBy('name')->get(['id', 'name', 'config'])->map(fn ($v) => ['id' => $v->id, 'name' => $v->name, 'config' => json_decode($v->config, true)]),
+            'hasTarget' => Prefs::rules()['target_cpa'] !== null,
+            'unlinked' => fn () => $this->unlinked($s, $since, $until),
             'sync' => fn () => $this->syncState($s),
         ]);
     }
@@ -57,7 +66,16 @@ class AdsController extends Controller
             'account' => $s->meta_account,
             'data' => fn () => (new AdsReport($s))->detail($entity, $since, $until),
             'formats' => self::PREVIEW_FORMATS,
+            'tagOptions' => InsightsController::tagOptions(),
         ]);
+    }
+
+    /** أكواد ليها أوردرات ومش مربوطة: القرارات ممكن تظلم إعلاناتها. */
+    private function unlinked(IntegrationSetting $s, string $since, string $until): int
+    {
+        $matcher = new CodeMatcher((string) $s->meta_account_id);
+
+        return SalesReport::byCode($since, $until)->filter(fn ($r) => in_array($matcher->match($r->code_key)['status'], ['none', 'ambiguous'], true))->count();
     }
 
     public function preview(Request $request, MetaEntity $entity)

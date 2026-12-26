@@ -106,7 +106,7 @@ const label = (a) => `${a.name}، ${a.adset}، ${a.campaign} (${STATUS[a.status]
                 </div>
 
                 <div v-else-if="tab === 'payments'" class="overflow-x-auto">
-                    <p class="p-3 text-soft">دي كل القيم المكتوبة في عمود حالة الدفع، وإزاي اتحسبت. لو قيمة محسوبة غلط قولّي.</p>
+                    <p class="p-3 text-soft">دي كل القيم المكتوبة في عمود حالة الدفع، وإزاي اتحسبت. تكملة القسط بتدخل في المحصل ومش بتتعد أوردر جديد.</p>
                     <table class="w-full"><thead><tr class="bg-page"><th class="c">المكتوب في الشيت</th><th class="c">بتتحسب</th><th class="c">عدد الصفوف</th></tr></thead>
                         <tbody><tr v-for="p in report.payments" :key="p.payment"><td class="c font-semibold">{{ p.payment }}</td><td class="c">{{ TYPE[p.payment_type] }}</td><td class="c"><span class="num">{{ int(p.n) }}</span></td></tr></tbody></table>
                 </div>

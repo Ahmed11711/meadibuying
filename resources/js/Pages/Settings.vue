@@ -4,7 +4,7 @@ import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import Notice from '../Components/Notice.vue';
 import { date, time } from '../format';
 
-const props = defineProps({ settings: Object });
+const props = defineProps({ settings: Object, rules: Object });
 const page = usePage();
 const tz = page.props.timezone;
 const flash = (s) => (page.props.flash?.section === s ? page.props.flash : null);
@@ -50,6 +50,13 @@ const loadHeaders = async () => {
 };
 onMounted(() => { if (g.value.client_email && g.value.sheet_url && g.value.tested_at) loadTabs(); });
 const saveMap = () => map.post('/settings/mapping', { preserveScroll: true });
+
+const rules = useForm({ ...props.rules });
+const RULES = [
+    ['target_cpa', 'تكلفة البيع المستهدفة (ج.م)', 'من غيرها القرار المقترح مش بيظهر.'], ['min_spend', 'أقل صرف قبل الحكم (ج.م)', 'فاضي = نفس تكلفة البيع المستهدفة.'],
+    ['scale_pct', 'زوّد لو التكلفة لحد كام % من المستهدف', ''], ['stop_pct', 'وقّف لو التكلفة وصلت كام % من المستهدف', ''],
+    ['min_orders', 'أقل عدد أوردرات قبل "زوّد"', ''], ['max_frequency', 'أعلى تكرار مقبول', ''], ['cpa_rise_pct', 'نبّهني لو تكلفة البيع زادت كام % في أسبوع', ''],
+];
 
 const pass = useForm({ current_password: '', password: '', password_confirmation: '' });
 const savePass = () => pass.post('/password', { preserveScroll: true, onSuccess: () => pass.reset() });
@@ -141,6 +148,17 @@ const savePass = () => pass.post('/password', { preserveScroll: true, onSuccess:
                 </div>
                 <button class="btn btn-main" :disabled="map.processing || busy === 'map' || !headers.sales.length">{{ busy === 'map' ? 'بنقرا الشيت…' : 'احفظ الربط' }}</button>
             </template>
+        </form>
+
+        <form id="rules" class="card p-5 space-y-4" @submit.prevent="rules.post('/settings/rules', { preserveScroll: true })">
+            <h2 class="text-base font-bold">قواعد القرار والتنبيهات</h2>
+            <Notice v-if="flash('rules')" kind="ok">{{ flash('rules').text }}</Notice>
+            <div class="grid sm:grid-cols-2 gap-4">
+                <div v-for="[k, l, h] in RULES" :key="k"><label class="label" :for="k">{{ l }}</label><input :id="k" v-model="rules[k]" type="number" step="any" min="0" class="field" />
+                    <p v-if="h" class="hint">{{ h }}</p><p v-if="rules.errors[k]" class="text-bad">{{ rules.errors[k] }}</p></div>
+            </div>
+            <p class="text-soft">القرار اقتراح بس. الداشبورد مش بيغيّر أي حاجة في الإعلانات.</p>
+            <button class="btn btn-main" :disabled="rules.processing">احفظ القواعد</button>
         </form>
 
         <form class="card p-5 space-y-4" @submit.prevent="savePass">

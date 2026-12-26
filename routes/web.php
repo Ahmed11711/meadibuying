@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AdsController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\InsightsController;
 use App\Http\Controllers\SalesController;
 use App\Http\Controllers\SettingsController;
 use Illuminate\Support\Facades\Route;
@@ -18,6 +19,20 @@ Route::middleware(['auth', 'auth.session'])->group(function () {
     Route::get('/sales', [SalesController::class, 'index']);
     Route::post('/sales/refresh', [SalesController::class, 'refresh'])->middleware('throttle:10,1');
     Route::post('/sales/link', [SalesController::class, 'link']);
+    Route::controller(InsightsController::class)->group(function () {
+        Route::get('/alerts', 'alerts');
+        Route::get('/reports', 'reports');
+        Route::get('/items/{entity}/explain', 'explain');
+        Route::get('/compare', 'compare');
+        Route::get('/team', 'team');
+        Route::post('/team/prices', 'savePrices');
+        Route::post('/settings/rules', 'saveRules');
+        Route::post('/views', 'saveView');
+        Route::delete('/views/{id}', 'deleteView')->whereNumber('id');
+        Route::post('/items/{entity}/tags', 'saveTags');
+        Route::post('/items/{entity}/notes', 'addNote');
+        Route::delete('/notes/{id}', 'deleteNote')->whereNumber('id');
+    });
     Route::post('/sync', [AdsController::class, 'sync'])->middleware('throttle:10,1');
 
     Route::controller(SettingsController::class)->prefix('settings')->group(function () {

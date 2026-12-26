@@ -105,10 +105,10 @@ class CodeMatcher
     }
 
     /** أوردرات ومحصل لكل عنصر في مستوى معين. @return array<string, array{orders:int, installments:int, collected:float}> */
-    public function totals(string $level, string $since, string $until): array
+    public function totals(string $level, string $since, string $until, ?string $course = null): array
     {
         $out = [];
-        foreach (SalesReport::byCode($since, $until) as $row) {
+        foreach (SalesReport::byCode($since, $until, $course) as $row) {
             $ad = $this->ads[$this->match($row->code_key)['ad_id']] ?? null;
             $id = $ad ? match ($level) {
                 'ad' => $ad->id, 'adset' => $ad->adset_id, 'campaign' => $ad->campaign_id

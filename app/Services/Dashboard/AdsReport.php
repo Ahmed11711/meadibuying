@@ -8,6 +8,7 @@ use App\Models\IntegrationSetting;
 use App\Models\MetaEntity;
 use App\Services\Meta\MetaSync;
 use App\Services\Sales\CodeMatcher;
+use App\Support\Prefs;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -17,13 +18,17 @@ class AdsReport
 
     private string $account;
 
+    private ?CodeMatcher $matcher = null;
+
+    private const NO_SALES = ['orders' => 0, 'installments' => 0, 'collected' => 0.0];
+
     public function __construct(private readonly IntegrationSetting $settings)
     {
         $this->account = (string) $settings->meta_account_id;
     }
 
     /** صفوف مستوى معين في فترة معينة، مع فلتر بالحملة أو المجموعة. */
-    public function rows(string $level, string $since, string $until, ?string $campaignId = null, ?string $adsetId = null): array
+    public function rows(string $level, string $since, string $until, ?string $campaignId = null, ?string $adsetId = null, ?string $course = null, bool $withPeriod = true, array $always = []): array
     {
         $entities = MetaEntity::where('account_id', $this->account)->where('level', $level)
             ->when($campaignId, fn ($q) => $q->where('campaign_id', $campaignId))
@@ -31,21 +36,31 @@ class AdsReport
             ->get()->keyBy('id');
 
         $metrics = $this->sums($level, $since, $until);
-        $period = $this->period($level, $since, $until);
+        $none = ['daily' => false, 'rows' => [], 'status' => 'ready', 'error' => null];
+        $period = $withPeriod ? $this->period($level, $since, $until) : $none;
         $parents = $level === 'campaign' ? collect() : MetaEntity::where('account_id', $this->account)
             ->whereIn('level', ['campaign', 'adset'])->get(['id', 'name', 'daily_budget', 'lifetime_budget', 'start_time', 'targeting'])->keyBy('id');
 
-        $sales = (new CodeMatcher($this->account))->totals($level, $since, $until);
+        $sales = $this->matcher()->totals($level, $since, $until, $course);
+        $tags = $level === 'ad' ? DB::table('ad_tags')->get()->groupBy('ad_id') : collect();
+        $rules = $course || ! $this->hasSales() ? null : Prefs::rules();
 
         $rows = $entities
             // المؤرشف والمحذوف يظهروا بس لو صرفوا في الفترة.
-            ->filter(fn ($e) => isset($metrics[$e->id]) || isset($sales[$e->id]) || ! in_array($e->effective_status, ['ARCHIVED', 'DELETED', null], true))
-            ->map(fn (MetaEntity $e) => $this->present($e, $parents) + $this->metrics($metrics[$e->id] ?? null, $period['rows'][$e->id] ?? null, $period['daily']) + ($sales[$e->id] ?? ['orders' => 0, 'installments' => 0, 'collected' => 0.0]))
+            // فلتر الكورس: بس الإعلانات اللي باعت الكورس ده.
+            ->filter(fn ($e) => ! $course || isset($sales[$e->id]))
+            ->filter(fn ($e) => in_array($e->id, $always, true) || isset($metrics[$e->id]) || isset($sales[$e->id]) || ! in_array($e->effective_status, ['ARCHIVED', 'DELETED', null], true))
+            ->map(function (MetaEntity $e) use ($parents, $metrics, $period, $sales, $tags, $rules) {
+                $row = $this->full($e, $parents, $metrics[$e->id] ?? null, $period, $sales[$e->id] ?? self::NO_SALES, $rules);
+                $row['tags'] = ($tags[$e->id] ?? collect())->pluck('value', 'kind');
+
+                return $row;
+            })
             ->values()->all();
 
         // إجمالي الوصول رقم مستقل من Meta، مش مجموع الصفوف، لأن نفس الشخص بيشوف أكتر من إعلان.
         [$parentLevel, $parentId] = $adsetId ? ['adset', $adsetId] : ($campaignId ? ['campaign', $campaignId] : ['account', $this->account]);
-        $total = $this->period($parentLevel, $since, $until);
+        $total = $withPeriod ? $this->period($parentLevel, $since, $until) : $none;
 
         return [
             'rows' => $rows,
@@ -63,17 +78,57 @@ class AdsReport
         $parents = MetaEntity::whereIn('id', array_filter([$e->campaign_id, $e->adset_id]))->get()->keyBy('id');
         $row = $this->sums($e->level, $since, $until, $e->id)[$e->id] ?? null;
 
+        $sales = $this->matcher()->totals($e->level, $since, $until)[$e->id] ?? self::NO_SALES;
+        $entity = $this->full($e, $parents, $row, $period, $sales, $this->hasSales() ? Prefs::rules() : null);
+
         $daily = DB::table('insights_daily')->where('entity_id', $e->id)->whereBetween('date', [$since, $until])->orderBy('date')
             ->get(['date', 'spend', 'impressions', 'link_clicks', 'conversations', 'purchases'])
             ->map(fn ($d) => ['date' => substr($d->date, 0, 10), 'spend' => (float) $d->spend, 'conversations' => (int) $d->conversations, 'impressions' => (int) $d->impressions])->all();
 
         return [
-            'entity' => $this->present($e, $parents) + $this->metrics($row, $period['rows'][$e->id] ?? null, $period['daily']) + ((new CodeMatcher($this->account))->totals($e->level, $since, $until)[$e->id] ?? ['orders' => 0, 'installments' => 0, 'collected' => 0.0]) + ['level' => $e->level, 'end' => $e->end_time?->toIso8601String()],
+            'entity' => $entity + ['level' => $e->level, 'end' => $e->end_time?->toIso8601String()],
+            'funnel' => Metrics::funnel($entity, $this->average($since, $until, $entity['video_3s'] !== null)),
+            'tags' => DB::table('ad_tags')->where('ad_id', $e->id)->pluck('value', 'kind'),
+            'notes' => DB::table('ad_notes')->leftJoin('users', 'users.id', '=', 'ad_notes.user_id')->where('entity_id', $e->id)
+                ->orderByDesc('date')->orderByDesc('ad_notes.id')->limit(100)->get(['ad_notes.id', 'date', 'body', 'user_id', 'users.name'])
+                ->map(fn ($n) => ['id' => $n->id, 'date' => substr($n->date, 0, 10), 'body' => $n->body, 'user' => $n->name, 'mine' => $n->user_id === auth()->id()]),
             'daily' => $daily,
             'breakdowns' => $this->breakdowns($e, $since, $until),
             'changes' => $this->changes($e),
             'period' => ['pending' => $period['status'] === 'pending', 'error' => $period['error']],
         ];
+    }
+
+    public function hasSales(): bool
+    {
+        return DB::table('sales')->exists();
+    }
+
+    private function matcher(): CodeMatcher
+    {
+        return $this->matcher ??= new CodeMatcher($this->account);
+    }
+
+    private function full(MetaEntity $e, Collection $parents, ?object $m, array $period, array $sales, ?array $rules): array
+    {
+        $row = $this->present($e, $parents) + $this->metrics($m, $period['rows'][$e->id] ?? null, $period['daily']) + $sales;
+        $row += Metrics::derive($row);
+        $row['decision'] = $rules && $e->effective_status === 'ACTIVE' ? Metrics::decide($row, $rules) : null;
+
+        return $row;
+    }
+
+    /** مجموع إعلانات الحساب من نفس النوع (فيديو أو صورة)، كمرجع للقمع. */
+    private function average(string $since, string $until, bool $video): array
+    {
+        $ads = $this->sums('ad', $since, $until)->filter(fn ($r) => ($r->video_3s !== null) === $video);
+        $sales = $this->matcher()->totals('ad', $since, $until);
+        $out = ['orders' => array_sum(array_column(array_intersect_key($sales, $ads->all()), 'orders'))];
+        foreach (['impressions', 'video_3s', 'thruplays', 'conversations'] as $k) {
+            $out[$k] = (int) $ads->sum($k);
+        }
+
+        return $out;
     }
 
     private function sums(string $level, string $since, string $until, ?string $id = null): Collection
@@ -133,10 +188,10 @@ class AdsReport
             'spend' => $spend,
             'impressions' => $impressions,
             'reach' => $reach,
-            'frequency' => $daily ? self::div($impressions, $reach) : (isset($p['frequency']) ? (float) $p['frequency'] : null),
-            'cpm' => self::div($spend * 1000, $impressions),
+            'frequency' => $daily ? Metrics::div($impressions, $reach) : (isset($p['frequency']) ? (float) $p['frequency'] : null),
+            'cpm' => Metrics::div($spend * 1000, $impressions),
             'link_clicks' => (int) ($m->link_clicks ?? 0),
-            'link_ctr' => self::div(($m->link_clicks ?? 0) * 100, $impressions),
+            'link_ctr' => Metrics::div(($m->link_clicks ?? 0) * 100, $impressions),
             'conversations' => (int) ($m->conversations ?? 0),
             'purchases' => (int) ($m->purchases ?? 0),
             'video_3s' => $int($m->video_3s ?? null),
@@ -147,12 +202,6 @@ class AdsReport
             'video_p100' => $int($m->video_p100 ?? null),
             'avg_watch' => $watch === null ? null : (float) $watch,
         ];
-    }
-
-    /** null يعني "—" في الواجهة. */
-    public static function div(float|int|null $a, float|int|null $b): ?float
-    {
-        return $a === null || ! $b ? null : $a / $b;
     }
 
     private function present(MetaEntity $e, Collection $parents): array

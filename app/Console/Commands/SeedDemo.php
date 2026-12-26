@@ -182,6 +182,8 @@ class SeedDemo extends Command
     private function clear(): void
     {
         DB::table('sales')->where('tab', 'demo')->delete();
+        DB::table('ad_tags')->where('ad_id', 'like', 'demo%')->delete();
+        DB::table('ad_notes')->where('entity_id', 'like', 'demo%')->delete();
         DB::table('entity_snapshots')->where('entity_id', 'like', 'demo%')->delete();
         foreach (['meta_entities', 'insights_daily', 'insight_breakdowns', 'insight_periods', 'sync_runs'] as $t) {
             DB::table($t)->where('account_id', self::ACCOUNT)->delete();

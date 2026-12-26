@@ -2,13 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import AdDialog from '../Components/AdDialog.vue';
+import ColumnsDialog from '../Components/ColumnsDialog.vue';
 import DateRange from '../Components/DateRange.vue';
+import Decision from '../Components/Decision.vue';
 import Notice from '../Components/Notice.vue';
 import StatusBadge from '../Components/StatusBadge.vue';
 import Thumb from '../Components/Thumb.vue';
-import { DASH, LEVELS, STATUS, currency, date, dec, int, pct, secs, targetingText, time } from '../format';
+import { PRESETS, allColumns, toCsv, totalsOf, value as val } from '../columns';
+import { DASH, LEVELS, STATUS, currency, dec, int, pct, time } from '../format';
 
-const props = defineProps({ filters: Object, crumbs: Object, configured: Boolean, account: Object, report: Object, sync: Object, formats: Array, hasSales: Boolean });
+const props = defineProps({ filters: Object, crumbs: Object, configured: Boolean, account: Object, report: Object, sync: Object, formats: Array, hasSales: Boolean, courses: Object, views: Array, hasTarget: Boolean, unlinked: Number });
 const viewing = ref(null), gallery = ref(false);
 const page = usePage();
 const tz = page.props.timezone;
@@ -16,37 +19,34 @@ const cur = computed(() => currency(props.account?.currency));
 
 const search = ref(''), status = ref(''), sort = ref({ key: 'spend', dir: -1 });
 
-const columns = computed(() => [
-    { key: 'budget', label: 'الميزانية', value: (r) => r.budget?.amount ?? null },
-    { key: 'spend', label: 'الصرف', fmt: dec, sum: true },
-    { key: 'impressions', label: 'الظهور', fmt: int, sum: true },
-    { key: 'reach', label: 'الوصول', fmt: int, hint: 'رقم الفترة كلها من Meta، مش مجموع الأيام' },
-    { key: 'frequency', label: 'التكرار', fmt: dec },
-    { key: 'cpm', label: 'CPM', fmt: dec, total: (t) => ratio(t.spend * 1000, t.impressions) },
-    { key: 'link_ctr', label: 'CTR للرابط', fmt: pct, total: (t) => ratio(t.link_clicks * 100, t.impressions) },
-    { key: 'link_clicks', label: 'نقرات الرابط', fmt: int, sum: true },
-    { key: 'conversations', label: 'محادثات بدأت', fmt: int, sum: true },
-    { key: 'purchases', label: 'مشتريات Meta', fmt: int, sum: true },
-    ...(props.hasSales ? [{ key: 'orders', label: 'أوردرات الشيت', fmt: int, sum: true, hint: 'بيع كامل أو تقسيط جديد، من غير تكملة الأقساط' }, { key: 'collected', label: 'المحصل من الشيت', fmt: dec, sum: true }] : []),
-    { key: 'video_3s', label: 'مشاهدات 3 ث', fmt: int, sum: true },
-    { key: 'thruplays', label: 'ThruPlay', fmt: int, sum: true },
-    { key: 'video_p25', label: '25%', fmt: int, sum: true },
-    { key: 'video_p50', label: '50%', fmt: int, sum: true },
-    { key: 'video_p75', label: '75%', fmt: int, sum: true },
-    { key: 'video_p100', label: '100%', fmt: int, sum: true },
-    { key: 'avg_watch', label: 'متوسط المشاهدة', fmt: secs },
-    { key: 'start', label: 'تاريخ البدء', value: (r) => r.start, fmt: (v) => date(v, tz) },
-    ...(props.filters.level === 'campaign' ? [] : [{ key: 'targeting', label: 'الاستهداف', value: (r) => targetingText(r.targeting), wide: true }]),
-]);
-const ratio = (a, b) => (b ? a / b : null);
-const val = (c, r) => (c.value ? c.value(r) : r[c.key]);
+const all = computed(() => allColumns(tz).filter((c) => !c.levels || c.levels.includes(props.filters.level)));
+const load = () => { try { return JSON.parse(localStorage.getItem('ads-columns')) || null; } catch { return null; } };
+const keys = ref(load() ?? PRESETS.main[1]), view = ref(''), editing = ref(false), naming = ref(false), viewName = ref(''), picked = ref([]);
+const columns = computed(() => keys.value.map((k) => all.value.find((c) => c.key === k)).filter(Boolean));
+const setKeys = (k) => { keys.value = k; try { localStorage.setItem('ads-columns', JSON.stringify(k)); } catch { /* التخزين مقفول */ } };
+const applyView = () => {
+    const v = view.value;
+    if (PRESETS[v]) return setKeys(PRESETS[v][1]);
+    const saved = props.views.find((x) => String(x.id) === v)?.config;
+    if (saved) { setKeys(saved.columns); sort.value = { ...saved.sort, dir: +saved.sort.dir }; status.value = saved.status ?? ''; }
+};
+const saveView = () => router.post('/views', { name: viewName.value, config: { columns: keys.value, sort: sort.value, status: status.value } }, { preserveScroll: true, preserveState: true, onSuccess: () => { naming.value = false; view.value = String(props.views.find((v) => v.name === viewName.value.trim())?.id ?? ''); viewName.value = ''; } });
+const deleteView = () => window.confirm('تمسح الـ View ده؟') && router.delete(`/views/${view.value}`, { preserveScroll: true, preserveState: true, onSuccess: () => (view.value = '') });
+const exportCsv = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([toCsv(rows.value, columns.value)], { type: 'text/csv;charset=utf-8' }));
+    a.download = `ads-${props.filters.level}-${props.filters.since}-${props.filters.until}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+const compare = () => router.get('/compare', { ids: picked.value.join(','), since: props.filters.since, until: props.filters.until });
 
 const statuses = computed(() => [...new Set(props.report.rows.map((r) => r.status))].filter(Boolean));
 const rows = computed(() => {
     const q = search.value.trim().toLowerCase();
-    const col = columns.value.find((c) => c.key === sort.value.key) ?? { key: sort.value.key };
+    const col = allColumns(tz).find((c) => c.key === sort.value.key) ?? { key: sort.value.key };
     return props.report.rows
-        .filter((r) => (!q || r.name.toLowerCase().includes(q)) && (!status.value || r.status === status.value))
+        .filter((r) => (!q || `${r.name} ${Object.values(r.tags ?? {}).join(' ')}`.toLowerCase().includes(q)) && (!status.value || r.status === status.value))
         .sort((a, b) => {
             const x = val(col, a), y = val(col, b);
             if (x == null || y == null) return (x == null) - (y == null); // الفاضي دايماً تحت
@@ -55,21 +55,16 @@ const rows = computed(() => {
 });
 const filtered = computed(() => Boolean(search.value.trim() || status.value));
 const totals = computed(() => {
-    const t = {};
-    for (const c of columns.value.filter((c) => c.sum)) {
-        const v = rows.value.map((r) => r[c.key]).filter((v) => v != null);
-        t[c.key] = v.length ? v.reduce((a, b) => a + b, 0) : null;
-    }
-    for (const c of columns.value.filter((c) => c.total)) t[c.key] = c.total(t);
+    const t = totalsOf(rows.value, all.value);
     // إجمالي الوصول من Meta لكل الصفوف، فمينفعش مع فلتر.
-    if (!filtered.value) Object.assign(t, props.report.total);
+    if (!filtered.value && !props.filters.course) Object.assign(t, props.report.total);
     return t;
 });
 const setSort = (key) => (sort.value = { key, dir: sort.value.key === key ? -sort.value.dir : -1 });
 
 const go = (changes) => {
     const f = { ...props.filters, ...changes };
-    const data = Object.fromEntries(['level', 'campaign', 'adset', 'since', 'until'].filter((k) => f[k]).map((k) => [k, f[k]]));
+    const data = Object.fromEntries(['level', 'campaign', 'adset', 'since', 'until', 'course'].filter((k) => f[k]).map((k) => [k, f[k]]));
     router.get('/', data, { preserveState: true, preserveScroll: true });
 };
 const tab = (level) => go({ level, ...(level === 'campaign' ? { campaign: null, adset: null } : level === 'adset' ? { adset: null } : {}) });
@@ -84,15 +79,20 @@ const refresh = () => router.post('/sync', {}, { preserveScroll: true, preserveS
 
 let timer;
 const poll = () => {
-    if ((props.sync.active || props.report.period.pending) && !document.hidden) router.reload({ only: ['report', 'sync', 'account'] });
+    if ((props.sync.active || props.report.period.pending) && !document.hidden) router.reload({ only: ['report', 'sync', 'account', 'unlinked'] });
 };
 onMounted(() => (timer = setInterval(poll, 5000)));
 onBeforeUnmount(() => clearInterval(timer));
 
-const kpis = computed(() => [
-    ['الصرف', dec(totals.value.spend), cur.value], ['محادثات بدأت', int(totals.value.conversations)], ['الظهور', int(totals.value.impressions)],
-    ['الوصول', int(totals.value.reach)], ['نقرات الرابط', int(totals.value.link_clicks)], ['CTR للرابط', pct(totals.value.link_ctr)], ['مشتريات Meta', int(totals.value.purchases)],
-]);
+const kpis = computed(() => {
+    const t = totals.value;
+    return [
+        ['الصرف', dec(t.spend), cur.value], ['محادثات بدأت', int(t.conversations)], ['تكلفة المحادثة', dec(t.cost_per_conversation), cur.value],
+        ...(props.hasSales
+            ? [['أوردرات الشيت', int(t.orders)], ['تكلفة البيع', dec(t.cost_per_order), cur.value], ['الإيراد', dec(t.collected), cur.value], ['ROAS', dec(t.roas)]]
+            : [['الظهور', int(t.impressions)], ['الوصول', int(t.reach)], ['CTR للرابط', pct(t.link_ctr)], ['مشتريات Meta', int(t.purchases)]]),
+    ];
+});
 const mismatch = computed(() => props.account?.timezone_name && props.account.timezone_name !== tz);
 </script>
 
@@ -124,6 +124,10 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
         <Notice v-if="sync.warnings.length" kind="warn">بعض التقسيمات متحدثتش: {{ sync.warnings[0] }}</Notice>
         <Notice v-if="mismatch" kind="warn">توقيت الحساب الإعلاني {{ account.timezone_name }} مش {{ tz }}، فبداية اليوم في أرقام Meta هتختلف عن الشيت.</Notice>
 
+        <Notice v-if="hasSales && !hasTarget" kind="info">عشان القرار المقترح يظهر، <Link href="/settings#rules" class="underline font-bold">حدد تكلفة البيع المستهدفة</Link>.</Notice>
+        <Notice v-if="unlinked" kind="warn">فيه {{ unlinked }} كود ليه أوردرات ومش مربوط بإعلان، فأوردراته مش ظاهرة هنا والقرارات ممكن تتأثر. <Link href="/sales" class="underline font-bold">اربطهم</Link></Notice>
+        <Notice v-if="filters.course" kind="info">الأوردرات والإيراد لكورس "{{ courses[filters.course] }}" بس، لكن الصرف هو صرف الإعلان كله، والقرار مش بيظهر مع الفلتر ده.</Notice>
+
         <dl class="card grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-px bg-line overflow-hidden">
             <div v-for="[label, value, unit] in kpis" :key="label" class="bg-card px-4 py-3 last:col-span-2 xl:last:col-span-1">
                 <dt class="text-soft">{{ label }}</dt>
@@ -142,12 +146,28 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                     <option value="">كل الحالات</option>
                     <option v-for="s in statuses" :key="s" :value="s">{{ STATUS[s]?.[0] ?? s }}</option>
                 </select>
+                <select v-if="Object.keys(courses).length" class="field !w-auto !h-9 max-w-48" aria-label="الكورس" :value="filters.course ?? ''" @change="go({ course: $event.target.value || null })">
+                    <option value="">كل الكورسات</option><option v-for="(n, k) in courses" :key="k" :value="k">{{ n }}</option>
+                </select>
                 <div v-if="filters.level === 'ad'" class="flex rounded-md border border-line overflow-hidden" role="group" aria-label="طريقة العرض">
                     <button v-for="[g, l] in [[false, 'جدول'], [true, 'كريتيفات']]" :key="l" class="px-3 h-9 font-semibold" :aria-pressed="gallery === g" :class="gallery === g ? 'bg-tint text-brand-deep' : 'hover:bg-tint'" @click="gallery = g">{{ l }}</button>
                 </div>
                 <span class="text-soft">{{ rows.length }} نتيجة</span>
                 <span v-if="report.period.pending" class="text-soft ms-auto">بنجيب الوصول والتكرار للفترة دي…</span>
                 <span v-else-if="report.period.error" class="text-bad ms-auto">الوصول مش متاح: {{ report.period.error }}</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-line">
+                <select v-model="view" class="field !w-auto !h-9 max-w-56" aria-label="View" @change="applyView">
+                    <option value="" disabled>اختار View</option>
+                    <optgroup label="جاهزة"><option v-for="(p, k) in PRESETS" :key="k" :value="k">{{ p[0] }}</option></optgroup>
+                    <optgroup v-if="views.length" label="المحفوظة"><option v-for="v in views" :key="v.id" :value="String(v.id)">{{ v.name }}</option></optgroup>
+                </select>
+                <button v-if="view && !PRESETS[view]" class="btn text-bad" @click="deleteView">امسح الـ View</button>
+                <button class="btn" @click="editing = true">الأعمدة</button>
+                <form v-if="naming" class="flex gap-2" @submit.prevent="saveView"><input v-model="viewName" required maxlength="60" class="field !w-40 !h-9" placeholder="اسم الـ View" aria-label="اسم الـ View" /><button class="btn btn-main">احفظ</button><button type="button" class="btn" @click="naming = false">إلغاء</button></form>
+                <button v-else class="btn" @click="naming = true">احفظ كـ View</button>
+                <button class="btn" :disabled="!rows.length" @click="exportCsv">تصدير CSV</button>
+                <template v-if="filters.level === 'ad'"><button class="btn" :class="picked.length > 1 && 'btn-main'" :disabled="picked.length < 2" @click="compare">قارن ({{ picked.length }})</button><span v-if="picked.length < 2" class="text-soft">علّم على إعلانين أو أكتر للمقارنة</span></template>
             </div>
             <nav v-if="filters.campaign || filters.adset" class="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-line" aria-label="المسار">
                 <button class="text-brand font-semibold hover:underline" @click="tab('campaign')">كل الحملات</button>
@@ -172,7 +192,6 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                             <th scope="col" class="th start-0 z-20 min-w-48 sm:min-w-72">
                                 <button class="font-semibold" @click="setSort('name')">الاسم {{ sort.key === 'name' ? (sort.dir > 0 ? '↑' : '↓') : '' }}</button>
                             </th>
-                            <th scope="col" class="th">الحالة</th>
                             <th v-for="c in columns" :key="c.key" scope="col" class="th" :title="c.hint" :aria-sort="sort.key === c.key ? (sort.dir > 0 ? 'ascending' : 'descending') : null">
                                 <button class="font-semibold whitespace-nowrap" @click="setSort(c.key)">{{ c.label }} {{ sort.key === c.key ? (sort.dir > 0 ? '↑' : '↓') : '' }}</button>
                             </th>
@@ -182,6 +201,7 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                         <tr v-for="r in rows" :key="r.id" class="group">
                             <td class="td sticky start-0 bg-card group-hover:bg-tint z-10">
                                 <div class="flex items-center gap-3">
+                                    <input v-if="filters.level === 'ad'" v-model="picked" type="checkbox" :value="r.id" :disabled="picked.length >= 6 && !picked.includes(r.id)" :aria-label="`قارن ${r.name}`" class="size-4 shrink-0" />
                                     <button v-if="filters.level === 'ad'" class="shrink-0 flex" :aria-label="`شوف الإعلان ${r.name}`" title="شوف الإعلان" @click="viewing = r"><Thumb :src="r.thumb" :video="r.is_video" class="size-14 hover:opacity-85" /></button>
                                     <div class="min-w-0">
                                         <Link v-if="filters.level === 'ad'" :href="detail(r)" class="font-semibold text-brand hover:underline line-clamp-2">{{ r.name || r.id }}</Link>
@@ -192,30 +212,33 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
                                     </div>
                                 </div>
                             </td>
-                            <td class="td"><StatusBadge :status="r.status" /></td>
                             <td v-for="c in columns" :key="c.key" class="td whitespace-nowrap">
-                                <template v-if="c.key === 'budget'">
+                                <StatusBadge v-if="c.key === 'status'" :status="r.status" />
+                                <Decision v-else-if="c.key === 'decision'" :decision="r.decision" />
+                                <template v-else-if="c.key === 'budget'">
                                     <template v-if="r.budget"><span class="num">{{ dec(r.budget.amount) }}</span>
                                         <span class="block text-xs text-soft">{{ r.budget.type === 'daily' ? 'يومي' : 'إجمالي' }}{{ r.budget.from === 'campaign' ? ' على الحملة' : r.budget.from === 'adset' ? ' على المجموعة' : '' }}</span></template>
                                     <template v-else>{{ DASH }}</template>
                                 </template>
                                 <span v-else-if="c.wide" class="block max-w-72 truncate" :title="val(c, r)">{{ val(c, r) }}</span>
-                                <span v-else :class="c.key !== 'start' && 'num'">{{ c.fmt(val(c, r)) }}</span>
+                                <span v-else-if="c.text">{{ c.fmt ? c.fmt(val(c, r)) : (val(c, r) ?? DASH) }}</span>
+                                <span v-else class="num" :class="c.key === 'orders_diff' && r.orders_diff && 'font-bold rounded bg-warn-tint text-warn px-1.5'">{{ c.fmt(val(c, r)) }}</span>
                             </td>
                         </tr>
-                        <tr v-if="!rows.length"><td class="td text-soft !py-8" :colspan="columns.length + 2">{{ filtered ? 'مفيش نتايج بالفلتر ده.' : 'مفيش بيانات في الفترة دي.' }}</td></tr>
+                        <tr v-if="!rows.length"><td class="td text-soft !py-8" :colspan="columns.length + 1">{{ filtered ? 'مفيش نتايج بالفلتر ده.' : 'مفيش بيانات في الفترة دي.' }}</td></tr>
                     </tbody>
                     <tfoot v-if="rows.length">
                         <tr class="font-bold">
-                            <td class="tf start-0 z-20">الإجمالي</td><td class="tf"></td>
-                            <td v-for="c in columns" :key="c.key" class="tf whitespace-nowrap"><span v-if="c.sum || c.total || c.key === 'reach' || c.key === 'frequency'" class="num">{{ c.fmt(totals[c.key]) }}</span></td>
+                            <td class="tf start-0 z-20">الإجمالي</td>
+                            <td v-for="c in columns" :key="c.key" class="tf whitespace-nowrap"><span v-if="c.sum || c.total || c.meta" class="num">{{ c.fmt(totals[c.key]) }}</span></td>
                         </tr>
                     </tfoot>
                 </table>
             </div>
         </section>
         <p class="text-soft">كل المبالغ بـ {{ cur }}. "{{ DASH }}" معناها إن الرقم مش متاح أو الإعلان مفيهوش فيديو.</p>
-        <AdDialog v-if="viewing" :ad="viewing" :formats="formats" @close="viewing = null" />
+        <ColumnsDialog v-if="editing" :columns="all" :selected="columns.map((c) => c.key)" @close="editing = false" @apply="(k) => { setKeys(k); view = ''; editing = false; }" />
+        <AdDialog v-if="viewing" :ad="viewing" :formats="formats" :since="filters.since" :until="filters.until" @close="viewing = null" />
     </div>
 </template>
 

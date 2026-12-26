@@ -42,7 +42,7 @@ class SettingsTest extends TestCase
                 continue;
             }
             $method = $route->methods()[0];
-            $this->call($method, '/'.str_replace('{entity}', 'x', $route->uri()))->assertRedirect('/login');
+            $this->call($method, '/'.str_replace(['{entity}', '{id}'], ['x', '1'], $route->uri()))->assertRedirect('/login');
         }
     }
 
