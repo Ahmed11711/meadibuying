@@ -12,12 +12,14 @@ use App\Services\Dashboard\AdsReport;
 use App\Services\Meta\MetaSync;
 use App\Services\Meta\SyncPlanner;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Inertia\Testing\AssertableInertia as Page;
 use Tests\TestCase;
 
 class MetaSyncTest extends TestCase
@@ -162,6 +164,39 @@ class MetaSyncTest extends TestCase
         Http::fake(['*' => Http::response(['error' => ['code' => 190, 'message' => 'expired']], 400)]);
         RunSyncStep::dispatchSync($run->id, 0);
         $this->assertSame(['failed', 0], [$run->refresh()->status, $run->cursor]);
+    }
+
+    public function test_failure_shows_its_time_and_reason_and_hides_during_a_new_sync(): void
+    {
+        Queue::fake();
+        $this->actingAs(User::factory()->create());
+        $run = SyncRun::create(['account_id' => 'act_1', 'kind' => 'hourly', 'steps' => [['account']], 'status' => 'running']);
+        $sql = new QueryException('mysql', "insert into x values ('اسم حملة')", [], new \PDOException('SQLSTATE[22007] bad access_token=EAAabcdefghijklmnopqrstu'));
+        (new RunSyncStep($run->id, 0))->failed($sql);
+        $error = $run->refresh()->error;
+        $this->assertStringContainsString('SQLSTATE[22007]', $error);
+        $this->assertStringNotContainsString('EAAabc', $error);
+        $this->assertStringNotContainsString('اسم حملة', $error);
+        $this->get('/')->assertInertia(fn (Page $p) => $p->where('sync.error', $error)->where('sync.error_at', $run->finished_at->toIso8601String()));
+
+        SyncRun::create(['account_id' => 'act_1', 'kind' => 'hourly', 'steps' => [['account']]]);
+        $this->get('/')->assertInertia(fn (Page $p) => $p->where('sync.error', null)->has('sync.active.status'));
+    }
+
+    public function test_warns_when_no_worker_is_running(): void
+    {
+        config(['queue.default' => 'database']);
+        $this->actingAs(User::factory()->create());
+        $run = app(SyncPlanner::class)->start('manual');
+        $is = fn ($v) => $this->get('/')->assertInertia(fn (Page $p) => $p->where('sync.worker', $v));
+        $is(null);
+        $this->travel(2)->minutes();
+        $is('idle');
+        DB::table('jobs')->limit(1)->update(['reserved_at' => now()->timestamp]); // worker مسكه
+        $run->update(['status' => 'running']);
+        $is(null);
+        $this->travel(6)->minutes();
+        $is('slow');
     }
 
     public function test_report_sums_days_but_takes_reach_from_the_period(): void

@@ -6,8 +6,11 @@ use App\Models\IntegrationSetting;
 use App\Models\SyncRun;
 use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaSync;
+use App\Support\SecretScrubber;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -82,8 +85,20 @@ class RunSyncStep implements ShouldQueue
     {
         Log::error('Meta sync step crashed', ['run' => $this->runId, 'step' => $this->step, 'type' => $e ? $e::class : null]);
         if (($run = SyncRun::find($this->runId)) && in_array($run->status, SyncRun::ACTIVE, true)) {
-            $this->finish($run, 'failed', 'خطأ داخلي أثناء المزامنة. راجع storage/logs.');
+            $this->finish($run, 'failed', self::explain($e));
         }
+    }
+
+    /** السبب يظهر على الشاشة من غير ما المستخدم يدور في اللوج. من غير الـ SQL لأن فيه بيانات الحملات. */
+    private static function explain(?Throwable $e): string
+    {
+        if ($e instanceof MaxAttemptsExceededException) {
+            return 'المزامنة اتقطعت أكتر من مرة، غالباً نافذة queue:work اتقفلت وهي شغالة. سيبها مفتوحة واضغط "حدّث الآن".';
+        }
+        $cause = $e instanceof QueryException ? ($e->getPrevious() ?? $e) : $e;
+        $text = $cause ? class_basename($e).': '.mb_substr(SecretScrubber::scrub($cause->getMessage()), 0, 300) : 'سبب غير معروف';
+
+        return "خطأ داخلي في الخطوة دي. التفاصيل: $text";
     }
 
     private function finish(SyncRun $run, string $status, ?string $error = null): void

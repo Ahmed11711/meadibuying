@@ -126,8 +126,27 @@ class AdsController extends Controller
                 'resume_at' => $active->resume_at?->toIso8601String(),
             ] : null,
             'last_success' => (clone $runs)->whereIn('status', ['done', 'partial'])->latest('finished_at')->first()?->finished_at?->toIso8601String(),
-            'error' => $last?->status === 'failed' ? $last->error : null,
+            // فشل قديم ميظهرش طول ما فيه مزامنة أحدث شغالة
+            'error' => ! $active && $last?->status === 'failed' ? $last->error : null,
+            'error_at' => $last?->finished_at?->toIso8601String(),
+            'worker' => $this->workerProblem($active),
             'warnings' => $last?->warnings ?? [],
         ];
+    }
+
+    /**
+     * idle: شغل مستني من أكتر من دقيقة ومفيش worker ماسك حاجة. slow: خطوة بدأت ومتحركتش من 5 دقايق.
+     */
+    private function workerProblem(?SyncRun $active): ?string
+    {
+        if (config('queue.connections.'.config('queue.default').'.driver') !== 'database') {
+            return null;
+        }
+        $jobs = fn () => DB::table(config('queue.connections.'.config('queue.default').'.table'));
+        if (! $jobs()->whereNotNull('reserved_at')->exists()) {
+            return $jobs()->where('available_at', '<', now()->subMinute()->timestamp)->exists() ? 'idle' : null;
+        }
+
+        return $active?->status === 'running' && $active->updated_at->lt(now()->subMinutes(5)) ? 'slow' : null;
     }
 }
