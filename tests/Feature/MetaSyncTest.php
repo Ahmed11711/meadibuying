@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\FetchPeriod;
 use App\Jobs\RunSyncStep;
 use App\Models\InsightPeriod;
 use App\Models\IntegrationSetting;
@@ -197,6 +198,51 @@ class MetaSyncTest extends TestCase
         $is(null);
         $this->travel(6)->minutes();
         $is('slow');
+    }
+
+    /** الـ worker اتقفل وهو ماسك الطلب: بيفضل محجوز لحد retry_after وبعدها worker جديد بيمسكه تاني. */
+    private function killWorkerDuringJob(): void
+    {
+        $this->assertNotNull(Queue::connection('database')->pop());
+        $this->travel(config('queue.connections.database.retry_after') + 1)->seconds();
+    }
+
+    private function pendingPeriod(): InsightPeriod
+    {
+        config(['queue.default' => 'database']);
+        $period = InsightPeriod::create(['account_id' => 'act_1', 'level' => 'ad', 'since' => '2026-12-01', 'until' => '2026-12-20', 'status' => 'pending', 'requested_at' => now()]);
+        FetchPeriod::dispatch($period->id);
+
+        return $period;
+    }
+
+    public function test_period_is_fetched_after_the_worker_was_killed_once(): void
+    {
+        Http::fake(['*' => Http::response(['data' => [['ad_id' => 'a1', 'reach' => '900', 'frequency' => '2.22']]])]);
+        $period = $this->pendingPeriod();
+        $this->killWorkerDuringJob();
+        $this->artisan('queue:work', ['--once' => true]);
+
+        $this->assertSame(['ready', null], [$period->refresh()->status, $period->error]);
+        $this->assertSame([0, 0], [DB::table('jobs')->count(), DB::table('failed_jobs')->count()]);
+    }
+
+    public function test_period_killed_twice_fails_with_the_reason(): void
+    {
+        $period = $this->pendingPeriod();
+        $this->killWorkerDuringJob();
+        $this->killWorkerDuringJob();
+        $this->artisan('queue:work', ['--once' => true]);
+
+        $this->assertSame('failed', $period->refresh()->status);
+        $this->assertStringContainsString('queue:work', $period->error);
+    }
+
+    public function test_late_period_failure_does_not_hide_fetched_numbers(): void
+    {
+        $period = InsightPeriod::create(['account_id' => 'act_1', 'level' => 'ad', 'since' => '2026-12-01', 'until' => '2026-12-20', 'status' => 'ready']);
+        (new FetchPeriod($period->id))->failed(new \RuntimeException('x'));
+        $this->assertSame('ready', $period->refresh()->status);
     }
 
     public function test_report_sums_days_but_takes_reach_from_the_period(): void
