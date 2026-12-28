@@ -6,6 +6,7 @@ use App\Models\InsightPeriod;
 use App\Models\IntegrationSetting;
 use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaSync;
+use App\Support\JobFailure;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Throwable;
@@ -16,7 +17,8 @@ class FetchPeriod implements ShouldQueue
 
     public int $timeout = 900;
 
-    public int $tries = 1;
+    /** لو الـ worker اتقفل في النص المحاولة بتتحسب، فلازم واحدة كمان. الجلب آمن يتكرر. */
+    public int $tries = 2;
 
     public function __construct(public int $periodId) {}
 
@@ -36,6 +38,8 @@ class FetchPeriod implements ShouldQueue
 
     public function failed(?Throwable $e): void
     {
-        InsightPeriod::whereKey($this->periodId)->update(['status' => 'failed', 'error' => 'خطأ داخلي']);
+        // ممكن طلب أحدث يكون جاب الأرقام خلاص، فمنعلّمش عليها إنها فشلت.
+        InsightPeriod::whereKey($this->periodId)->where('status', 'pending')
+            ->update(['status' => 'failed', 'error' => mb_substr(JobFailure::explain($e, 'افتح الصفحة تاني'), 0, 500)]);
     }
 }
