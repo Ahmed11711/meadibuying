@@ -118,6 +118,33 @@ class MetaSync
         }
     }
 
+    public function extras(string $since, string $until): void
+    {
+        $load = function (bool $video) use ($since, $until) {
+            $rows = $this->insightRows('ad', $since, $until, ['fields' => implode(',', ['ad_id', ...ExtrasParser::fields($video)]), 'time_increment' => 1]);
+            foreach ($this->chunk($rows, 300) as $chunk) {
+                DB::table('ad_extras_daily')->upsert(array_map(fn ($r) => [
+                    'account_id' => $this->account, 'ad_id' => $r['ad_id'], 'date' => $r['date_start'],
+                ] + ExtrasParser::daily($r, $video), $chunk), ['ad_id', 'date']);
+            }
+        };
+        $this->withFallback(fn () => $load(true), fn () => $load(false));
+    }
+
+    /** لو Meta رفضت الحقول الإضافية (إصدار مختلف مثلاً) نكمل بالأساسي بدل ما نخسر الكل. */
+    private function withFallback(callable $all, callable $basic): mixed
+    {
+        try {
+            return $all();
+        } catch (MetaApiException $e) {
+            if ($e->type !== 'invalid') {
+                throw $e;
+            }
+
+            return $basic();
+        }
+    }
+
     public function breakdown(string $kind, string $since, string $until): void
     {
         $dims = self::BREAKDOWNS[$kind];
@@ -145,9 +172,10 @@ class MetaSync
         $since = substr((string) $period->since, 0, 10);
         $until = substr((string) $period->until, 0, 10);
         $idField = $period->level === 'account' ? 'account_id' : "{$period->level}_id";
-        $rows = iterator_to_array($this->insightRows($period->level, $since, $until, [
-            'fields' => "$idField,reach,frequency,video_avg_time_watched_actions",
+        $load = fn (string $more = '') => iterator_to_array($this->insightRows($period->level, $since, $until, [
+            'fields' => "$idField,reach,frequency,video_avg_time_watched_actions$more",
         ], splittable: false), false);
+        $rows = $period->level === 'ad' ? $this->withFallback(fn () => $load(',unique_clicks,'.implode(',', ExtrasParser::RANKINGS)), $load) : $load();
 
         DB::transaction(function () use ($period, $rows, $idField) {
             DB::table('insight_period_rows')->where('insight_period_id', $period->id)->delete();
@@ -158,7 +186,8 @@ class MetaSync
                     'reach' => (int) ($r['reach'] ?? 0),
                     'frequency' => (float) ($r['frequency'] ?? 0),
                     'avg_watch' => InsightsParser::video($r, 'video_avg_time_watched_actions'),
-                ], $chunk));
+                    'unique_clicks' => isset($r['unique_clicks']) ? (int) $r['unique_clicks'] : null,
+                ] + array_map(fn ($k) => $r[$k] ?? null, array_combine(ExtrasParser::RANKINGS, ExtrasParser::RANKINGS)), $chunk));
             }
             $period->update(['status' => 'ready', 'error' => null, 'fetched_at' => now()]);
         });

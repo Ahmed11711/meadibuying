@@ -123,7 +123,7 @@ const mismatch = computed(() => props.account?.timezone_name && props.account.ti
         <Notice v-if="sync.worker === 'idle'" kind="warn">التحديث مستني ومفيش حاجة بتنفذه. افتح Terminal في فولدر المشروع وشغّل <b dir="ltr">php artisan queue:work</b> وسيب النافذة مفتوحة.</Notice>
         <Notice v-else-if="sync.worker === 'slow'" kind="warn">الخطوة دي بقالها أكتر من 5 دقايق. لو نافذة <b dir="ltr">queue:work</b> مقفولة، افتحها وهتكمل لوحدها خلال ربع ساعة.</Notice>
         <Notice v-if="sync.error" kind="bad">آخر تحديث فشل {{ time(sync.error_at, tz) }}: {{ sync.error }}<span class="block font-normal"><template v-if="sync.last_success">الأرقام اللي ظاهرة من {{ time(sync.last_success, tz) }}. </template>اضغط "حدّث الآن" عشان تجرب تاني.</span></Notice>
-        <Notice v-if="sync.warnings.length" kind="warn">بعض التقسيمات متحدثتش: {{ sync.warnings[0] }}</Notice>
+        <Notice v-if="sync.warnings.length" kind="warn">فيه بيانات متحدثتش: {{ sync.warnings[0] }}</Notice>
         <Notice v-if="mismatch" kind="warn">توقيت الحساب الإعلاني {{ account.timezone_name }} مش {{ tz }}، فبداية اليوم في أرقام Meta هتختلف عن الشيت.</Notice>
 
         <Notice v-if="hasSales && !hasTarget" kind="info">عشان القرار المقترح يظهر، <Link href="/settings#rules" class="underline font-bold">حدد تكلفة البيع المستهدفة</Link>.</Notice>

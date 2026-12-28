@@ -283,4 +283,56 @@ class MetaSyncTest extends TestCase
         $this->assertSame(0, DB::table('sales')->count());
         $this->assertSame(0, MetaEntity::count() + DB::table('insights_daily')->count() + DB::table('entity_snapshots')->count());
     }
+
+    public function test_video_extras_are_stored_and_survive_a_rejected_field(): void
+    {
+        $row = $this->insight('a1', '2026-12-20', [
+            'clicks' => '40', 'inline_post_engagement' => '70', 'outbound_clicks' => [['action_type' => 'outbound_click', 'value' => '6']],
+            'actions' => [['action_type' => 'post_reaction', 'value' => '12'], ['action_type' => 'post', 'value' => '3']],
+            'action_values' => [['action_type' => 'purchase', 'value' => '950.5']],
+            'video_30_sec_watched_actions' => [['action_type' => 'video_view', 'value' => '9']],
+        ]);
+        Http::fake(['*/insights*' => Http::response(['data' => [$row]])]);
+        (new MetaSync($this->s))->extras('2026-12-20', '2026-12-20');
+        $x = DB::table('ad_extras_daily')->sole();
+        $this->assertEquals([40, 70, 6, 12, 3, 0, 950.5, 9, 0], [$x->clicks, $x->post_engagement, $x->outbound_clicks, $x->reactions, $x->shares, $x->comments, $x->purchase_value, $x->video_30s, $x->video_plays]);
+
+        Http::swap(new Factory);
+        Http::fake(fn ($r) => str_contains($r['fields'], 'video_30_sec') ? Http::response(['error' => ['code' => 100, 'message' => 'bad field']], 400) : Http::response(['data' => [$row]]));
+        (new MetaSync($this->s))->extras('2026-12-20', '2026-12-20');
+        $x = DB::table('ad_extras_daily')->sole();
+        $this->assertEquals([40, null], [$x->clicks, $x->video_30s]); // مش صفر
+    }
+
+    public function test_old_history_gets_video_extras_once(): void
+    {
+        Queue::fake();
+        SyncRun::create(['account_id' => 'act_1', 'kind' => 'backfill', 'steps' => [], 'status' => 'done']);
+        $daily = ['account_id' => 'act_1', 'level' => 'ad', 'entity_id' => 'a1', 'date' => '2026-10-01'];
+        DB::table('insights_daily')->insert($daily);
+        $first = function () {
+            $run = app(SyncPlanner::class)->start('hourly');
+            $run->update(['status' => 'done']);
+
+            return collect($run->steps)->where('0', 'extras')->min('1');
+        };
+        $this->assertSame('2026-09-22', $first());
+        DB::table('ad_extras_daily')->insert(['account_id' => 'act_1', 'ad_id' => 'a1', 'date' => '2026-10-01']);
+        $this->assertSame('2026-12-18', $first());
+    }
+
+    public function test_period_keeps_reach_when_rankings_are_rejected(): void
+    {
+        $period = fn () => InsightPeriod::updateOrCreate(['account_id' => 'act_1', 'level' => 'ad', 'since' => '2026-12-01', 'until' => '2026-12-20'], ['status' => 'pending']);
+        Http::fake(['*' => Http::response(['data' => [['ad_id' => 'a1', 'reach' => '900', 'frequency' => '2', 'unique_clicks' => '30', 'quality_ranking' => 'AVERAGE']]])]);
+        (new MetaSync($this->s))->period($period());
+        $row = DB::table('insight_period_rows')->sole();
+        $this->assertEquals([900, 30, 'AVERAGE'], [$row->reach, $row->unique_clicks, $row->quality_ranking]);
+
+        Http::swap(new Factory);
+        Http::fake(fn ($r) => str_contains($r['fields'], 'ranking') ? Http::response(['error' => ['code' => 100, 'message' => 'x']], 400) : Http::response(['data' => [['ad_id' => 'a1', 'reach' => '901']]]));
+        (new MetaSync($this->s))->period($period());
+        $row = DB::table('insight_period_rows')->sole();
+        $this->assertEquals([901, null], [$row->reach, $row->quality_ranking]);
+    }
 }

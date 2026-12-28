@@ -6,6 +6,7 @@ use App\Jobs\FetchPeriod;
 use App\Models\InsightPeriod;
 use App\Models\IntegrationSetting;
 use App\Models\MetaEntity;
+use App\Services\Meta\ExtrasParser;
 use App\Services\Meta\MetaSync;
 use App\Services\Sales\CodeMatcher;
 use App\Support\Prefs;
@@ -170,7 +171,7 @@ class AdsReport
         return [
             'daily' => false,
             'rows' => $p ? DB::table('insight_period_rows')->where('insight_period_id', $p->id)->get()
-                ->mapWithKeys(fn ($r) => [$r->entity_id => ['reach' => $r->reach, 'frequency' => $r->frequency, 'avg_watch' => $r->avg_watch]])->all() : [],
+                ->mapWithKeys(fn ($r) => [$r->entity_id => (array) $r])->all() : [],
             'status' => $p->status ?? 'ready',
             'error' => $p->error ?? null,
         ];
@@ -201,7 +202,8 @@ class AdsReport
             'video_p75' => $int($m->video_p75 ?? null),
             'video_p100' => $int($m->video_p100 ?? null),
             'avg_watch' => $watch === null ? null : (float) $watch,
-        ];
+            'unique_clicks' => $int($p['unique_clicks'] ?? null),
+        ] + array_map(fn ($k) => $p[$k] ?? null, array_combine(ExtrasParser::RANKINGS, ExtrasParser::RANKINGS));
     }
 
     private function present(MetaEntity $e, Collection $parents): array

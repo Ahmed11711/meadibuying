@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\IntegrationSetting;
 use App\Models\MetaEntity;
 use App\Models\SyncRun;
+use App\Services\Meta\ExtrasParser;
 use App\Services\Sales\Normalizer;
 use App\Services\Sales\SheetSync;
 use Carbon\CarbonImmutable;
@@ -56,7 +57,7 @@ class SeedDemo extends Command
         ];
 
         $id = 9000;
-        $daily = $breakdowns = [];
+        $daily = $breakdowns = $extras = [];
         foreach ($plan as [$cName, $cStatus, $cBudget, $sets]) {
             $cid = 'demo'.$id++;
             $this->entity($cid, 'campaign', $cName, $cStatus, $today->subDays(40), ['daily_budget' => $cBudget, 'objective' => 'OUTCOME_ENGAGEMENT']);
@@ -97,12 +98,16 @@ class SeedDemo extends Command
                             }
                         }
                         $this->split($breakdowns, $aid, $date, $row);
+                        $extras[] = ['account_id' => self::ACCOUNT, 'ad_id' => $aid, 'date' => $date] + $this->extras($row);
                     }
                 }
             }
         }
         foreach (array_chunk(array_values($daily), 200) as $c) {
             DB::table('insights_daily')->insert($c);
+        }
+        foreach (array_chunk($extras, 200) as $c) {
+            DB::table('ad_extras_daily')->insert($c);
         }
         foreach (array_chunk($breakdowns, 300) as $c) {
             DB::table('insight_breakdowns')->insert($c);
@@ -129,6 +134,7 @@ class SeedDemo extends Command
                 }
                 DB::table('insight_period_rows')->insert($sums->map(fn ($r) => [
                     'insight_period_id' => $id, 'entity_id' => $r->entity_id, 'reach' => (int) ($r->i / 1.7), 'frequency' => 1.7, 'avg_watch' => $r->w,
+                    'quality_ranking' => $level === 'ad' ? ['ABOVE_AVERAGE', 'AVERAGE', 'BELOW_AVERAGE_35'][crc32($r->entity_id) % 3] : null,
                 ])->all());
             }
         }
@@ -153,6 +159,17 @@ class SeedDemo extends Command
         }
         DB::table('sales')->insert(SheetSync::markDuplicates($rows));
         DB::table('sheet_syncs')->insert(['ok' => true, 'rows' => count($rows), 'finished_at' => now()]);
+    }
+
+    private function extras(array $r): array
+    {
+        $of = fn ($k, $share) => $r[$k] === null ? null : (int) ($r[$k] * $share);
+
+        return array_replace(array_fill_keys(ExtrasParser::COLUMNS, 0), [
+            'clicks' => $of('link_clicks', 1.9), 'outbound_clicks' => $of('link_clicks', .7), 'post_engagement' => $of('link_clicks', 3), 'purchase_value' => $r['purchases'] * 900,
+            'video_plays' => $of('video_3s', 2.4), 'video_2s' => $of('video_3s', 1.2), 'video_30s' => $of('thruplays', .5), 'video_p95' => $of('thruplays', .4),
+            'reactions' => $of('link_clicks', .5), 'comments' => $of('link_clicks', .1), 'shares' => $of('link_clicks', .05), 'saves' => $of('link_clicks', .08), 'new_contacts' => $of('conversations', .8),
+        ]);
     }
 
     private function split(array &$out, string $ad, string $date, array $row): void
@@ -185,7 +202,7 @@ class SeedDemo extends Command
         DB::table('ad_tags')->where('ad_id', 'like', 'demo%')->delete();
         DB::table('ad_notes')->where('entity_id', 'like', 'demo%')->delete();
         DB::table('entity_snapshots')->where('entity_id', 'like', 'demo%')->delete();
-        foreach (['meta_entities', 'insights_daily', 'insight_breakdowns', 'insight_periods', 'sync_runs'] as $t) {
+        foreach (['meta_entities', 'insights_daily', 'ad_extras_daily', 'insight_breakdowns', 'insight_periods', 'sync_runs'] as $t) {
             DB::table($t)->where('account_id', self::ACCOUNT)->delete();
         }
     }

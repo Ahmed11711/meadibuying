@@ -14,6 +14,7 @@ Route::middleware('guest')->group(function () {
 
 Route::middleware(['auth', 'auth.session'])->group(function () {
     Route::get('/', [AdsController::class, 'index']);
+    Route::get('/videos', [AdsController::class, 'videos']);
     Route::get('/items/{entity}', [AdsController::class, 'show']);
     Route::get('/items/{entity}/preview', [AdsController::class, 'preview'])->middleware('throttle:30,1');
     Route::get('/sales', [SalesController::class, 'index']);
