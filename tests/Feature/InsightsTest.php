@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\MetaEntity;
 use App\Models\User;
+use App\Services\Dashboard\VideoReport;
 use App\Services\Sales\Normalizer;
 use App\Services\Sales\TeamReport;
 use App\Support\Prefs;
@@ -129,5 +130,75 @@ class InsightsTest extends TestCase
         // فترة قبلها مش متسجلة: من غير مقارنة مضللة
         $this->get('/reports?since='.now()->subDays(300)->toDateString()."&until=$today")->assertInertia(fn (Page $p) => $p->where('report.previous.totals', null));
         $this->get('/reports')->assertInertia(fn (Page $p) => $p->has('presets', 4)->where('filters.until', $today)->where('presets.0.since', $p->toArray()['props']['filters']['since']));
+    }
+
+    public function test_videos_merge_ads_of_the_same_video_and_show_profit(): void
+    {
+        DB::table('sales')->delete();
+        $today = now('Africa/Cairo')->toDateString();
+        $ads = MetaEntity::where('level', 'ad')->get()->keyBy('name');
+        $ads['ST1']->update(['creative' => $ads['M15']->creative]);
+        $this->sale(['price' => 90000, 'source' => 'M15', 'code_key' => 'M15', 'date' => $today]);
+        $this->sale(['price' => 5000, 'source' => 'ST1', 'code_key' => 'ST1', 'date' => $today]);
+        $since = now('Africa/Cairo')->subDays(6)->toDateString();
+        $load = fn () => $this->get("/videos?since=$since&until=$today")->assertOk()->inertiaProps('report');
+        $find = fn ($r, $name) => collect($r['rows'])->first(fn ($v) => in_array($name, array_column($v['ads'], 'name'), true));
+
+        $r = $load();
+        $v = $find($r, 'M15');
+        $sum = fn ($c) => DB::table('insights_daily')->whereIn('entity_id', [$ads['M15']->id, $ads['ST1']->id])->whereBetween('date', [$since, $today])->sum($c);
+        $this->assertNull($find($r, 'A02 صورة'));
+        $this->assertCount(2, $v['ads']);
+        $this->assertEquals([$sum('video_3s'), $sum('thruplays'), 2, 95000], [$v['video_3s'], $v['thruplays'], $v['orders'], $v['collected']]);
+        $this->assertEqualsWithDelta(95000 - $sum('spend'), $v['profit'], 0.01);
+        $this->assertEqualsWithDelta(95000 / $sum('spend'), $v['roas'], 0.0001);
+        $this->assertEqualsWithDelta($sum('link_clicks') * 100 / $sum('impressions'), $v['link_ctr'], 0.0001);
+        $this->assertSame(['win', null], [$v['result'], $v['avg_watch']]);
+        $this->assertSame(['loss', 0], [$find($r, 'M16')['result'], $r['unattributed']]);
+
+        // أوردر من غير كود: مينفعش نقول على M16 خسران
+        $this->sale(['date' => $today]);
+        $r = $load();
+        $this->assertSame([1, 'unknown', null, null], [$r['unattributed'], $find($r, 'M16')['result'], $find($r, 'M16')['profit'], $find($r, 'M16')['segment']]);
+        $this->assertSame('win', $find($r, 'M15')['result']);
+    }
+
+    public function test_video_segments_compare_with_the_average(): void
+    {
+        $v = fn ($views, $orders, $result = 'win') => ['video_3s' => $views, 'orders' => $orders, 'result' => $result];
+        $rows = VideoReport::segment([$v(900, 5), $v(900, 0), $v(100, 5), $v(100, 0), $v(900, 0, 'unknown'), $v(0, 0, 'idle')]);
+        $this->assertSame(['HH', 'HL', 'LH', 'LL', null, null], array_column($rows, 'segment'));
+    }
+
+    public function test_video_filters_by_campaign_and_audience_slice(): void
+    {
+        $today = now('Africa/Cairo')->toDateString();
+        $ad = MetaEntity::where('name', 'M15')->first();
+        $load = fn ($q) => $this->get("/videos?since=$today&until=$today&".http_build_query($q))->assertOk()->inertiaProps('report');
+
+        $rows = $load(['campaign' => $ad->campaign_id])['rows'];
+        $this->assertSame([$ad->campaign_id], collect($rows)->pluck('campaign.id')->unique()->all());
+
+        // الشريحة بتغير الأرقام، والمبيعات والمؤشرات اللي مش متقسمة بتفضى
+        $ig = DB::table('insight_breakdowns')->where('ad_id', $ad->id)->where('date', $today)->where('kind', 'placement')->where('key1', 'instagram')->sum('video_3s');
+        $v = collect($load(['slice' => 'placement|instagram|*'])['rows'])->firstWhere('id', $ad->id);
+        $this->assertEquals([$ig, 'slice', null, null, null, null], [$v['video_3s'], $v['result'], $v['orders'], $v['roas'], $v['video_p25'], $v['clicks']]);
+        $women = collect($load(['slice' => 'age_gender|*|female'])['rows'])->firstWhere('id', $ad->id);
+        $this->assertEquals(DB::table('insight_breakdowns')->where('ad_id', $ad->id)->where('date', $today)->where('key2', 'female')->sum('impressions'), $women['impressions']);
+        $this->get('/videos?slice=x')->assertSessionHasErrors('slice');
+    }
+
+    public function test_video_extras_are_hidden_until_every_day_is_synced(): void
+    {
+        [$since, $today] = [now('Africa/Cairo')->subDays(2)->toDateString(), now('Africa/Cairo')->toDateString()];
+        $ad = MetaEntity::where('name', 'M15')->value('id');
+        $load = fn () => $this->get("/videos?since=$since&until=$today")->inertiaProps('report');
+        $sum = DB::table('ad_extras_daily')->where('ad_id', $ad)->whereBetween('date', [$since, $today])->sum('clicks');
+        $r = $load();
+        $this->assertEquals([$sum, false], [collect($r['rows'])->firstWhere('id', $ad)['clicks'], $r['extras_pending']]);
+
+        DB::table('ad_extras_daily')->where('ad_id', $ad)->where('date', $since)->delete();
+        $r = $load();
+        $this->assertSame([null, true], [collect($r['rows'])->firstWhere('id', $ad)['clicks'], $r['extras_pending']]);
     }
 }

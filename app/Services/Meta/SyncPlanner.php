@@ -7,6 +7,7 @@ use App\Models\IntegrationSetting;
 use App\Models\SyncRun;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class SyncPlanner
 {
@@ -33,7 +34,7 @@ class SyncPlanner
             $run = SyncRun::create([
                 'account_id' => $account,
                 'kind' => $kind,
-                'steps' => $this->steps($kind, MetaSync::today($settings)),
+                'steps' => $this->steps($kind, MetaSync::today($settings), $this->extrasMissing($account, MetaSync::today($settings))),
             ]);
             RunSyncStep::dispatch($run->id, 0);
 
@@ -41,7 +42,7 @@ class SyncPlanner
         });
     }
 
-    public function steps(string $kind, CarbonImmutable $today): array
+    public function steps(string $kind, CarbonImmutable $today, bool $allExtras = false): array
     {
         $full = in_array($kind, ['nightly', 'backfill'], true);
         $days = max(1, (int) config('ads.meta.'.match ($kind) {
@@ -56,6 +57,9 @@ class SyncPlanner
                 $steps[] = ['insights', $level, $s, $u];
             }
         }
+        foreach ($this->ranges($today, $allExtras ? max($days, (int) config('ads.meta.backfill_days')) : $days, 7) as [$s, $u]) {
+            $steps[] = ['extras', $s, $u];
+        }
         foreach (array_keys(MetaSync::BREAKDOWNS) as $kindName) {
             foreach ($this->ranges($today, $days, 7) as [$s, $u]) {
                 $steps[] = ['breakdown', $kindName, $s, $u];
@@ -63,6 +67,17 @@ class SyncPlanner
         }
 
         return $steps;
+    }
+
+    /** حساب متزامن من قبل المؤشرات الإضافية: التاريخ القديم محتاج يتجاب مرة. */
+    private function extrasMissing(string $account, CarbonImmutable $today): bool
+    {
+        $from = $today->subDays((int) config('ads.meta.backfill_days') - 1)->toDateString();
+        $first = fn ($q) => ($d = $q->where('account_id', $account)->where('date', '>=', $from)->min('date')) ? substr($d, 0, 10) : null;
+        $daily = $first(DB::table('insights_daily')->where('level', 'ad'));
+        $extras = $first(DB::table('ad_extras_daily'));
+
+        return $daily !== null && ($extras === null || $extras > $daily);
     }
 
     /** من الأحدث للأقدم، عشان الأيام المهمة تظهر الأول. */

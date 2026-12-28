@@ -48,6 +48,7 @@ class RunSyncStep implements ShouldQueue
                 'structure' => $sync->structure(...$args),
                 'insights' => $sync->insights(...$args),
                 'breakdown' => $sync->breakdown(...$args),
+                'extras' => $sync->extras(...$args),
             };
             $delay = $sync->client()->cooldown();
         } catch (MetaApiException $e) {
@@ -59,13 +60,13 @@ class RunSyncStep implements ShouldQueue
 
                 return;
             }
-            // التقسيمات إضافية، لكن غلطة في الهيكل أو الأرقام توقف كل حاجة.
-            if ($e->isFatal() || $e->type === 'rate' || $name !== 'breakdown') {
+            // التقسيمات والمؤشرات الإضافية مش أساسية، لكن غلطة في الهيكل أو الأرقام توقف كل حاجة.
+            if ($e->isFatal() || $e->type === 'rate' || ! in_array($name, ['breakdown', 'extras'], true)) {
                 $this->finish($run, 'failed', $e->getMessage());
 
                 return;
             }
-            $run->warnings = [...($run->warnings ?? []), 'تقسيم '.$args[0].' ('.$args[1].'): '.$e->getMessage()];
+            $run->warnings = [...($run->warnings ?? []), ($name === 'extras' ? 'مؤشرات الفيديو الإضافية ('.$args[0] : 'تقسيم '.$args[0].' ('.$args[1]).'): '.$e->getMessage()];
         }
 
         $next = $this->step + 1;

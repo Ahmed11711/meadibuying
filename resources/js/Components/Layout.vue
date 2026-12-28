@@ -1,8 +1,8 @@
 <script setup>
 import { Link, router, usePage } from '@inertiajs/vue3';
 const page = usePage();
-const links = [['/', 'الإعلانات'], ['/sales', 'المبيعات'], ['/reports', 'التقارير'], ['/alerts', 'التنبيهات'], ['/team', 'الأداء والأقساط'], ['/settings', 'الإعدادات']];
-const active = (href) => (href === '/' ? !/^\/(settings|sales|reports|alerts|team)/.test(page.url) : page.url.startsWith(href));
+const links = [['/', 'الإعلانات'], ['/videos', 'الفيديوهات'], ['/sales', 'المبيعات'], ['/reports', 'التقارير'], ['/alerts', 'التنبيهات'], ['/team', 'الأداء والأقساط'], ['/settings', 'الإعدادات']];
+const active = (href) => (href === '/' ? !/^\/(settings|videos|sales|reports|alerts|team)/.test(page.url) : page.url.startsWith(href));
 </script>
 
 <template>

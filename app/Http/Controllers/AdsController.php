@@ -6,6 +6,7 @@ use App\Models\IntegrationSetting;
 use App\Models\MetaEntity;
 use App\Models\SyncRun;
 use App\Services\Dashboard\AdsReport;
+use App\Services\Dashboard\VideoReport;
 use App\Services\Meta\MetaApiException;
 use App\Services\Meta\MetaClient;
 use App\Services\Meta\MetaSync;
@@ -52,6 +53,24 @@ class AdsController extends Controller
             'hasTarget' => Prefs::rules()['target_cpa'] !== null,
             'unlinked' => fn () => $this->unlinked($s, $since, $until),
             'sync' => fn () => $this->syncState($s),
+        ]);
+    }
+
+    public function videos(Request $request)
+    {
+        $s = IntegrationSetting::current();
+        [$since, $until] = $this->range($request, $s);
+        $by = $request->validate(['campaign' => 'nullable|string|max:32', 'adset' => 'nullable|string|max:32', 'slice' => ['nullable', 'string', 'max:220', 'regex:/^(age_gender|placement|region)\|/']])
+            + ['campaign' => null, 'adset' => null, 'slice' => null];
+        $videos = new VideoReport($s);
+
+        return Inertia::render('Videos', [
+            'filters' => compact('since', 'until') + ['today' => MetaSync::today($s)->toDateString()] + $by,
+            'account' => $s->meta_account,
+            'formats' => self::PREVIEW_FORMATS,
+            'hasSales' => DB::table('sales')->exists(),
+            'report' => fn () => $videos->build($since, $until, $by),
+            'options' => fn () => $videos->options($since, $until),
         ]);
     }
 
